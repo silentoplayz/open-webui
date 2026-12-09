@@ -7,7 +7,6 @@
 
 	import Switch from '$lib/components/common/Switch.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import UserSettingField from './UserSettingField.svelte';
 	import UserSettingRow from './UserSettingRow.svelte';
 	import SettingsSelect from '$lib/components/common/SettingsSelect.svelte';
@@ -26,6 +25,7 @@
 
 	let STTEngine = '';
 	let STTLanguage = '';
+	let STTLanguages: { code: string; name: string }[] = [];
 
 	let TTSEngine = '';
 	let TTSEngineConfig = {};
@@ -98,6 +98,24 @@
 
 		STTEngine = $settings?.audio?.stt?.engine ?? '';
 		STTLanguage = $settings?.audio?.stt?.language ?? '';
+
+		const languageNames = new Intl.DisplayNames([$i18n.language], { type: 'language' });
+		STTLanguages =
+			'af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh yue'
+				.split(' ')
+				.map((code) => {
+					const name = languageNames.of(code) ?? code;
+					const nativeName = Intl.DisplayNames.supportedLocalesOf([code]).length
+						? new Intl.DisplayNames([code], { type: 'language' })
+								.of(code)
+								?.replace(/^./u, (letter) => letter.toLocaleUpperCase(code))
+						: name;
+					return {
+						code,
+						name: nativeName && nativeName !== name ? `${name} (${nativeName})` : name
+					};
+				})
+				.sort((a, b) => a.name.localeCompare(b.name, $i18n.language));
 
 		TTSEngine = $settings?.audio?.tts?.engine ?? '';
 		TTSEngineConfig = $settings?.audio?.tts?.engineConfig ?? {};
@@ -206,21 +224,19 @@
 					description={$i18n.t('settings.personal.audio.language.description')}
 					let:labelId
 				>
-					<Tooltip
-						content={$i18n.t(
-							'The language of the input audio. Supplying the input language in ISO-639-1 (e.g. en) format will improve accuracy and latency. Leave blank to automatically detect the language.'
-						)}
-						placement="top"
+					<SettingsSelect
+						id={`${labelId}-control`}
+						bind:value={STTLanguage}
+						placeholder={$i18n.t('Select a language')}
 					>
-						<input
-							id={`${labelId}-control`}
-							type="text"
-							bind:value={STTLanguage}
-							aria-label={$i18n.t('Speech-to-Text Language')}
-							placeholder={$i18n.t('e.g. en')}
-							class="h-7 w-24 rounded-lg border border-base-100/50 bg-base-50/40 px-2 text-end text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500"
-						/>
-					</Tooltip>
+						<option value="">{$i18n.t('Auto')}</option>
+						{#if STTLanguage && !STTLanguages.some((language) => language.code === STTLanguage)}
+							<option value={STTLanguage}>{STTLanguage}</option>
+						{/if}
+						{#each STTLanguages as language}
+							<option value={language.code}>{language.name}</option>
+						{/each}
+					</SettingsSelect>
 				</UserSettingRow>
 			{/if}
 

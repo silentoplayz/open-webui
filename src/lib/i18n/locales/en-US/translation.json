@@ -4418,7 +4418,7 @@
 	"settings.personal.audio.kokoroJsDtype.label": "Kokoro.js Dtype",
 	"settings.personal.audio.kokoroVoice.description": "Choose the Kokoro.js voice used for speech output.",
 	"settings.personal.audio.kokoroVoice.label": "Set Voice",
-	"settings.personal.audio.language.description": "Set a speech recognition language or leave it blank to detect automatically.",
+	"settings.personal.audio.language.description": "Set a speech recognition language, or choose Auto to detect it automatically.",
 	"settings.personal.audio.language.label": "Language",
 	"settings.personal.audio.sections.sttSettings.title": "Speech-to-Text",
 	"settings.personal.audio.sections.ttsSettings.title": "Text-to-Speech",
