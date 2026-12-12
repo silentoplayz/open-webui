@@ -263,6 +263,10 @@
 	let tabs = createTabsState();
 	const toPaneStyle = (rect: GroupRect, header = 0) =>
 		`position:absolute;inset-inline-start:${rect.left * 100}%;top:calc(100% * ${rect.top} + ${header}px * var(--app-text-scale, 1));width:${rect.width * 100}%;height:calc(100% * ${rect.height} - ${header}px * var(--app-text-scale, 1));`;
+	const paneTransition =
+		'inset-inline-start 200ms ease, top 200ms ease, width 200ms ease, height 200ms ease';
+	let animatingSplit = false;
+	let animatingSplitTimer: ReturnType<typeof setTimeout>;
 	const focusGroup = (id: string, event?: Event) => {
 		// Tab clicks activate their own group.
 		if (event?.target instanceof Element && event.target.closest('[data-panel-tab]')) return;
@@ -1740,6 +1744,14 @@
 	};
 
 	const toggleSplit = () => {
+		if (
+			$settings?.splitViewAnimation &&
+			!window.matchMedia('(prefers-reduced-motion: reduce)').matches
+		) {
+			animatingSplit = true;
+			clearTimeout(animatingSplitTimer);
+			animatingSplitTimer = setTimeout(() => (animatingSplit = false), 250);
+		}
 		if (tabs.groups.length > 1) tabs = setSplitTabs(tabs, false);
 		else splitWithSuggestedTab();
 	};
@@ -2120,7 +2132,8 @@
 		renderedTabs.groups.find((group) => group.tabIds.includes(mainChatTabId))?.id ?? '';
 	$: mainChatStyle =
 		fullWidth && layoutRects.groups[mainChatGroupId]
-			? toPaneStyle(layoutRects.groups[mainChatGroupId], 36)
+			? toPaneStyle(layoutRects.groups[mainChatGroupId], 36) +
+				(animatingSplit ? `transition:${paneTransition};` : '')
 			: '';
 </script>
 
@@ -2287,6 +2300,7 @@
 				role="presentation"
 				class="absolute min-h-0 min-w-0 pointer-events-none flex flex-col overflow-hidden"
 				style={toPaneStyle(layoutRects.groups[group.id])}
+				style:transition={animatingSplit ? paneTransition : undefined}
 				on:focusin={(event) => focusGroup(group.id, event)}
 				on:pointerdown={(event) => focusGroup(group.id, event)}
 			>
@@ -2351,6 +2365,7 @@
 				style={layoutRects.groups[groupByTabId[tab.id]?.id]
 					? toPaneStyle(layoutRects.groups[groupByTabId[tab.id].id], 36)
 					: 'display:none'}
+				style:transition={animatingSplit ? paneTransition : undefined}
 				class:hidden={!visibleTabIds.has(tab.id)}
 				on:focusin={() => focusGroup(groupByTabId[tab.id].id)}
 				on:pointerdown={() => focusGroup(groupByTabId[tab.id].id)}

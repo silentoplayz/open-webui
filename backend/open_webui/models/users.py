@@ -107,6 +107,7 @@ class InterfaceSettings(BaseModel):
     temporaryChatByDefault: bool | None = None
     userLocation: bool | None = None
     showChatTitleInTab: bool | None = None
+    splitViewAnimation: bool | None = None
     iframeSandboxAllowScripts: bool | None = None
     iframeSandboxAllowSameOrigin: bool | None = None
     iframeSandboxAllowForms: bool | None = None

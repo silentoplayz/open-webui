@@ -92,6 +92,7 @@
 	let chatHoverPreview = true;
 	let renderMarkdownInPreviews = true;
 	let showChatTitleInTab = true;
+	let splitViewAnimation = false;
 
 	let showFloatingActionButtons = true;
 	let floatingActionButtons: any = null;
@@ -175,6 +176,7 @@
 			'showChangelog',
 			'showChatTitleInTab',
 			'showUpdateToast',
+			'splitViewAnimation',
 			'textScale',
 			'userLocation'
 		],
@@ -463,6 +465,7 @@
 		chatDirection = currentSettings?.chatDirection ?? 'auto';
 		userLocation = currentSettings?.userLocation ?? false;
 		showChatTitleInTab = currentSettings?.showChatTitleInTab ?? true;
+		splitViewAnimation = currentSettings?.splitViewAnimation ?? false;
 
 		iframeSandboxAllowScripts = currentSettings?.iframeSandboxAllowScripts ?? true;
 		iframeSandboxAllowSameOrigin = currentSettings?.iframeSandboxAllowSameOrigin ?? false;
@@ -741,6 +744,33 @@
 			</div>
 			<p class={settingDescriptionClass}>
 				{$i18n.t('settings.personal.interface.displayChatTitleInTab.description')}
+			</p>
+		</div>
+
+		<div>
+			<div class={settingRowClass}>
+				<label
+					id="split-view-animation-label"
+					class={settingLabelClass}
+					for="split-view-animation-label-control"
+				>
+					{$i18n.t('settings.personal.interface.splitViewAnimation.label')}
+				</label>
+
+				<div class={settingControlClass}>
+					<Switch
+						ariaLabelledbyId="split-view-animation-label"
+						tooltip={true}
+						bind:state={splitViewAnimation}
+						inherited={isDefaultSetting('splitViewAnimation')}
+						on:change={() => {
+							saveSettings({ splitViewAnimation });
+						}}
+					/>
+				</div>
+			</div>
+			<p class={settingDescriptionClass}>
+				{$i18n.t('settings.personal.interface.splitViewAnimation.description')}
 			</p>
 		</div>
 

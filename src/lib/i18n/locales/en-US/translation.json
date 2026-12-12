@@ -4637,6 +4637,8 @@
 	"settings.personal.interface.showFormattingToolbar.label": "Show Formatting Toolbar",
 	"settings.personal.interface.showInputSelections.description": "Show selected tools, skills, filters, and capabilities beside the + menu. Hiding them preserves your selections.",
 	"settings.personal.interface.showInputSelections.label": "Show Input Selections",
+	"settings.personal.interface.splitViewAnimation.description": "Slide panes into place when split view turns on or off.",
+	"settings.personal.interface.splitViewAnimation.label": "Split View Animation",
 	"settings.personal.interface.stylizedPdfExport.description": "Use styled formatting when exporting chats to PDF.",
 	"settings.personal.interface.stylizedPdfExport.label": "Stylized PDF Export",
 	"settings.personal.interface.temporaryChatByDefault.description": "Start new chats as temporary unless changed.",
