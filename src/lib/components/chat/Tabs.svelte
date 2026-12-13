@@ -81,7 +81,8 @@
 		setMainChatTab,
 		setSplitTabs,
 		fileTabId,
-		type Tab
+		type Tab,
+		type TabsState
 	} from './Tabs/tabs';
 	import {
 		resolveMachineTarget,
@@ -1140,7 +1141,83 @@
 				($user?.permissions?.chat?.temporary_enforced ?? false)
 			)) &&
 		event.dataTransfer?.types.includes('application/x-open-webui-chat');
+	type DropItem = { internalId: string; droppedPage: Tab | null; savedId: string };
+	let draggedItem: DropItem | null = null;
+	const readDropItem = (data: Pick<DataTransfer, 'types' | 'getData'>): DropItem | null => {
+		const internalId = data.getData('application/x-chat-panel-tab');
+		if (internalId) return { internalId, droppedPage: null, savedId: '' };
+		try {
+			if (data.types.includes('application/x-open-webui-page')) {
+				const item = JSON.parse(data.getData('application/x-open-webui-page'));
+				if (typeof item.href !== 'string') return null;
+				const url = new URL(item.href, location.origin);
+				if (url.origin !== location.origin || !pageTabKey(url)) return null;
+				return {
+					internalId: '',
+					savedId: '',
+					droppedPage: createPageTab({
+						href: url.pathname + url.search + url.hash,
+						label: typeof item.label === 'string' ? item.label : ''
+					})
+				};
+			}
+			const item = JSON.parse(data.getData('text/plain'));
+			if (item?.type !== 'chat' || typeof item.id !== 'string' || !item.id.trim()) return null;
+			return { internalId: '', droppedPage: null, savedId: item.id };
+		} catch {
+			return null;
+		}
+	};
+	const droppedTabs = (state: TabsState, bounds: SplitDrop, item: DropItem): TabsState | null => {
+		const { internalId, droppedPage, savedId } = item;
+		if (internalId && !state.tabs.some((tab) => tab.id === internalId)) return null;
+		const groupId = bounds.groupId;
+		if (!droppedPage && savedId === chatId && !state.tabs.some((tab) => tab.id === mainChatTabId))
+			return null;
+		const existing =
+			internalId ||
+			(droppedPage
+				? findPageTab(new URL(droppedPage.href!, location.origin))?.id
+				: savedId === chatId
+					? mainChatTabId
+					: state.tabs.find((tab) => tab.kind === 'chat' && tab.chatId === savedId)?.id);
+		let id = existing;
+		let next = state;
+		if (!id) {
+			const group = next.groups.find((group) => group.id === groupId);
+			if (group?.activeId && next.activeGroupId !== groupId)
+				next = activateTab(next, group.activeId);
+			id = droppedPage?.id ?? uuidv4();
+			next = openTab(
+				next,
+				droppedPage ?? { id, kind: 'chat', label: $i18n.t('Chat'), chatId: savedId }
+			);
+		}
+		return bounds.edge
+			? splitTab(next, id, groupId, logicalEdge(bounds.edge))
+			: moveTabToGroup(next, id, groupId);
+	};
+	const layoutShape = (state: TabsState, layout = state.layout): unknown =>
+		layout.type === 'group'
+			? state.groups.find((group) => group.id === layout.groupId)?.tabIds
+			: [
+					layout.direction,
+					layout.ratio,
+					layoutShape(state, layout.first),
+					layoutShape(state, layout.second)
+				];
+	const changesLayout = (next: TabsState | null) =>
+		!!next && JSON.stringify(layoutShape(next)) !== JSON.stringify(layoutShape(tabs));
 	const getChatDropZone = (
+		event: Pick<DragEvent, 'target' | 'clientX' | 'clientY' | 'dataTransfer'>
+	): SplitDrop | null => {
+		const zone = findChatDropZone(event);
+		const item = draggedTabId
+			? { internalId: draggedTabId, droppedPage: null, savedId: '' }
+			: draggedItem;
+		return zone && item && !changesLayout(droppedTabs(tabs, zone, item)) ? null : zone;
+	};
+	const findChatDropZone = (
 		event: Pick<DragEvent, 'target' | 'clientX' | 'clientY' | 'dataTransfer'>
 	): SplitDrop | null => {
 		const internal =
@@ -1240,61 +1317,17 @@
 			)
 		)
 			event.preventDefault();
-		if (!bounds || pendingTabDrop) return;
-		const internalId = event.dataTransfer?.getData('application/x-chat-panel-tab');
-		let savedId = '';
-		let droppedPage: Tab | null = null;
-		if (internalId) {
-			if (!tabs.tabs.some((tab) => tab.id === internalId)) return;
-		} else if (event.dataTransfer?.types.includes('application/x-open-webui-page')) {
-			try {
-				const item = JSON.parse(event.dataTransfer.getData('application/x-open-webui-page'));
-				if (typeof item.href !== 'string') return;
-				const url = new URL(item.href, location.origin);
-				if (url.origin !== location.origin || !pageTabKey(url)) return;
-				droppedPage = createPageTab({
-					href: url.pathname + url.search + url.hash,
-					label: typeof item.label === 'string' ? item.label : ''
-				});
-			} catch {
-				return;
-			}
-		} else {
-			try {
-				const item = JSON.parse(event.dataTransfer!.getData('text/plain'));
-				if (item?.type !== 'chat' || typeof item.id !== 'string' || !item.id.trim()) return;
-				savedId = item.id;
-			} catch {
-				return;
-			}
-		}
+		if (!bounds || pendingTabDrop || !event.dataTransfer) return;
+		const item = readDropItem(event.dataTransfer);
+		if (!item || (item.internalId && !tabs.tabs.some((tab) => tab.id === item.internalId))) return;
 		event.preventDefault();
 		const applyDrop = () => {
-			const groupId = bounds.groupId;
-			if (!droppedPage && savedId === chatId && !tabs.tabs.some((tab) => tab.id === mainChatTabId))
-				return;
-			const existing =
-				internalId ||
-				(droppedPage
-					? findPageTab(new URL(droppedPage.href!, location.origin))?.id
-					: savedId === chatId
-						? mainChatTabId
-						: tabs.tabs.find((tab) => tab.kind === 'chat' && tab.chatId === savedId)?.id);
-			let id = existing;
-			if (!id) {
-				focusGroup(groupId);
-				id = droppedPage?.id ?? uuidv4();
-				tabs = openTab(
-					tabs,
-					droppedPage ?? { id, kind: 'chat', label: $i18n.t('Chat'), chatId: savedId }
-				);
-			}
-			tabs = bounds.edge
-				? splitTab(tabs, id, groupId, logicalEdge(bounds.edge))
-				: moveTabToGroup(tabs, id, groupId);
+			const next = droppedTabs(tabs, bounds, item);
+			if (!next) return;
+			tabs = next;
 			showTabs.set(true);
 		};
-		if (internalId) {
+		if (item.internalId) {
 			// Let Sortable restore its source DOM before changing the keyed tab groups.
 			isTabDropHandled = true;
 			pendingTabDrop = applyDrop;
@@ -2161,9 +2194,19 @@
 	bind:innerWidth={viewportWidth}
 	on:dragstart|capture={(event) => {
 		if (event.target instanceof Element && event.target.closest('#sidebar')) isDragging = true;
+		draggedItem = null;
+		event.target?.addEventListener(
+			'dragstart',
+			(event) => {
+				const data = (event as DragEvent).dataTransfer;
+				draggedItem = data ? readDropItem(data) : null;
+			},
+			{ once: true }
+		);
 	}}
 	on:dragend|capture={() => {
 		isDragging = false;
+		draggedItem = null;
 		clearChatDropPreview();
 	}}
 	on:drop|capture={clearChatDropPreview}
