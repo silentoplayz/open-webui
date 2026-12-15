@@ -26,7 +26,7 @@
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
 
-	import { WEBUI_NAME, config, user, pinnedNotes, settings } from '$lib/stores';
+	import { WEBUI_NAME, config, user, pinnedNotes, settings, folders } from '$lib/stores';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import {
 		createNewNote,
@@ -59,6 +59,7 @@
 	import DropdownMenu from '../common/DropdownMenu.svelte';
 	import DropdownSub from '../common/DropdownSub.svelte';
 	import Check from '../icons/Check.svelte';
+	import FolderIcon from '../icons/Folder.svelte';
 	import Plus from '../icons/Plus.svelte';
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import ChevronRight from '../icons/ChevronRight.svelte';
@@ -204,6 +205,7 @@
 	let containerElement: HTMLDivElement;
 	let searchInputElement: HTMLInputElement;
 	let filterDropdown: Dropdown;
+	let moveSelectedDropdown: Dropdown;
 	let filterButton: HTMLButtonElement;
 
 	const downloadHandler = async (type) => {
@@ -271,6 +273,42 @@
 		}
 		pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
 		getItemsPage(true);
+	};
+
+	const moveSelectedNotes = async (folderId: string | null) => {
+		if ($selectionBusy) return;
+		const list = (items ?? []).filter(
+			(note) =>
+				$selectedNoteIds.has(note.id) &&
+				note.user_id === $user?.id &&
+				(note.folder_id ?? null) !== folderId
+		);
+		if (list.length === 0) return;
+		selectionBusy.set(true);
+		let moved = 0;
+		try {
+			for (const note of list) {
+				const res = await updateNoteFolderIdById(localStorage.token, note.id, folderId).catch(
+					(error) => {
+						console.error(error);
+						return null;
+					}
+				);
+				if (res) moved++;
+			}
+			if (moved > 0) {
+				toast.success($i18n.t('{{count}} notes moved.', { count: moved }));
+			}
+			if (moved < list.length) {
+				toast.error($i18n.t('{{count}} notes could not be moved.', { count: list.length - moved }));
+			}
+		} finally {
+			selectionBusy.set(false);
+		}
+		await getItemsPage(true);
+		for (const id of new Set([...list.map((note) => note.folder_id), folderId])) {
+			if (id) void refreshFolderChatLists(id);
+		}
 	};
 
 	const moveNoteHandler = async (note, folderId: string | null) => {
@@ -1461,6 +1499,50 @@
 										>{$i18n.t('{{count}} selected', { count: $selectedNoteIds.size })}</span
 									>
 									<div class="flex items-center gap-0.5">
+										{#if $folders.length > 0}
+											<Dropdown bind:this={moveSelectedDropdown} align="end">
+												<Tooltip content={$i18n.t('Move')}>
+													<button
+														type="button"
+														aria-label={$i18n.t('Move')}
+														disabled={$selectionBusy}
+														class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+													>
+														<FolderIcon className="size-3.5" />
+													</button>
+												</Tooltip>
+												<DropdownMenu
+													slot="content"
+													className="w-48 max-h-52 overflow-y-auto scrollbar-hidden"
+												>
+													<button
+														type="button"
+														class="select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 overflow-hidden rounded-xl bg-transparent px-2 text-[0.8125rem] hover:text-base-900 dark:hover:text-base-100"
+														on:click={() => {
+															moveSelectedDropdown?.close();
+															moveSelectedNotes(null);
+														}}
+													>
+														<div class="flex items-center">{$i18n.t('No folder')}</div>
+													</button>
+													{#each [...$folders].sort((a, b) => b.updated_at - a.updated_at) as folder (folder.id)}
+														<button
+															type="button"
+															class="select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 overflow-hidden rounded-xl bg-transparent px-2 text-[0.8125rem] hover:text-base-900 dark:hover:text-base-100"
+															on:click={() => {
+																moveSelectedDropdown?.close();
+																moveSelectedNotes(folder.id);
+															}}
+														>
+															<div class="shrink-0"><FolderIcon className="size-3.5" /></div>
+															<div class="min-w-0 flex-1 truncate text-start">
+																{folder?.name ?? 'Folder'}
+															</div>
+														</button>
+													{/each}
+												</DropdownMenu>
+											</Dropdown>
+										{/if}
 										<Tooltip content={$i18n.t('Delete')}>
 											<button
 												type="button"
