@@ -316,6 +316,27 @@
 		selectedAutomationIds = next;
 	};
 
+	const applyToSelected = async (action: (list) => Promise<void>) => {
+		if (selectionBusy) return;
+		selectionBusy = true;
+		try {
+			await action((automations ?? []).filter((item) => selectedAutomationIds.has(item.id)));
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			selectionBusy = false;
+		}
+	};
+
+	const setAutomationsActive = async (list: AutomationResponse[], active: boolean) => {
+		await Promise.all(
+			list
+				.filter((automation) => automation.is_active !== active)
+				.map((automation) => toggleAutomationById(localStorage.token, automation.id))
+		);
+		await getAutomationList();
+	};
+
 	const clearSelection = () => {
 		if (selectionBusy) return;
 		selectedAutomationIds = new Set();
@@ -983,6 +1004,28 @@
 							>{$i18n.t('{{count}} selected', { count: selectedAutomationIds.size })}</span
 						>
 						<div class="flex items-center gap-0.5">
+							<Tooltip content={$i18n.t('Enable')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Enable')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => applyToSelected((list) => setAutomationsActive(list, true))}
+								>
+									<CheckCircle className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Disable')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Disable')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => applyToSelected((list) => setAutomationsActive(list, false))}
+								>
+									<Minus className="size-3.5" />
+								</button>
+							</Tooltip>
 							<Tooltip content={$i18n.t('Delete')}>
 								<button
 									type="button"

@@ -55,6 +55,9 @@
 	import ProfilePreview from '$lib/components/channel/Messages/Message/ProfilePreview.svelte';
 	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
 	import XMark from '../icons/XMark.svelte';
+	import Minus from '../icons/Minus.svelte';
+	import Download from '../icons/Download.svelte';
+	import CheckCircle from '../icons/CheckCircle.svelte';
 	import GarbageBin from '../icons/GarbageBin.svelte';
 	import CommunityDiscover from './common/CommunityDiscover.svelte';
 	import Badge from '$lib/components/common/Badge.svelte';
@@ -359,6 +362,34 @@
 		}
 		if (!shift || start < 0) selectionAnchor = id;
 		selectedPromptIds = next;
+	};
+
+	const applyToSelected = async (action: (list) => Promise<void>) => {
+		if (selectionBusy) return;
+		selectionBusy = true;
+		try {
+			await action((prompts ?? []).filter((item) => selectedPromptIds.has(item.id)));
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			selectionBusy = false;
+		}
+	};
+
+	const setPromptsActive = async (list, active: boolean) => {
+		await Promise.all(
+			list
+				.filter((prompt) => (prompt.is_active ?? true) !== active)
+				.map((prompt) => togglePromptById(localStorage.token, prompt.id))
+		);
+		await getPromptList();
+	};
+
+	const exportPrompts = async (list) => {
+		saveAs(
+			new Blob([JSON.stringify(list)], { type: 'application/json' }),
+			`prompts-export-${Date.now()}.json`
+		);
 	};
 
 	const clearSelection = () => {
@@ -947,6 +978,39 @@
 						>{$i18n.t('{{count}} selected', { count: selectedPromptIds.size })}</span
 					>
 					<div class="flex items-center gap-0.5">
+						<Tooltip content={$i18n.t('Enable')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Enable')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => applyToSelected((list) => setPromptsActive(list, true))}
+							>
+								<CheckCircle className="size-3.5" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Disable')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Disable')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => applyToSelected((list) => setPromptsActive(list, false))}
+							>
+								<Minus className="size-3.5" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Export')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Export')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => applyToSelected(exportPrompts)}
+							>
+								<Download className="size-3.5" />
+							</button>
+						</Tooltip>
 						<Tooltip content={$i18n.t('Delete')}>
 							<button
 								type="button"

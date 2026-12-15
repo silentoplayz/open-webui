@@ -60,6 +60,9 @@
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import XMark from '../icons/XMark.svelte';
+	import Minus from '../icons/Minus.svelte';
+	import Download from '../icons/Download.svelte';
+	import CheckCircle from '../icons/CheckCircle.svelte';
 	import Check from '../icons/Check.svelte';
 	import ImportModal from '../ImportModal.svelte';
 	import CommunityDiscover from './common/CommunityDiscover.svelte';
@@ -329,6 +332,37 @@
 		}
 		if (!shift || start < 0) selectionAnchor = id;
 		selectedToolIds = next;
+	};
+
+	const applyToSelected = async (action: (list) => Promise<void>) => {
+		if (selectionBusy) return;
+		selectionBusy = true;
+		try {
+			await action((filteredItems ?? []).filter((item) => selectedToolIds.has(item.id)));
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			selectionBusy = false;
+		}
+	};
+
+	const setToolsActive = async (list, active: boolean) => {
+		await Promise.all(
+			list
+				.filter((tool) => !!tool.is_active !== active)
+				.map((tool) => toggleToolById(localStorage.token, tool.id))
+		);
+		await init();
+	};
+
+	const exportSelectedTools = async (list) => {
+		const exported = await Promise.all(
+			list.map((tool) => getToolById(localStorage.token, tool.id))
+		);
+		saveAs(
+			new Blob([JSON.stringify(exported)], { type: 'application/json' }),
+			`tools-export-${Date.now()}.json`
+		);
 	};
 
 	const clearSelection = () => {
@@ -909,6 +943,39 @@
 					<span role="status">{$i18n.t('{{count}} selected', { count: selectedToolIds.size })}</span
 					>
 					<div class="flex items-center gap-0.5">
+						<Tooltip content={$i18n.t('Enable')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Enable')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => applyToSelected((list) => setToolsActive(list, true))}
+							>
+								<CheckCircle className="size-3.5" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Disable')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Disable')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => applyToSelected((list) => setToolsActive(list, false))}
+							>
+								<Minus className="size-3.5" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Export')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Export')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => applyToSelected(exportSelectedTools)}
+							>
+								<Download className="size-3.5" />
+							</button>
+						</Tooltip>
 						<Tooltip content={$i18n.t('Delete')}>
 							<button
 								type="button"

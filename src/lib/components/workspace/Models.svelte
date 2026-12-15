@@ -76,6 +76,7 @@
 	import Switch from '../common/Switch.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import XMark from '../icons/XMark.svelte';
+	import Download from '../icons/Download.svelte';
 	import Check from '../icons/Check.svelte';
 	import EyeSlash from '../icons/EyeSlash.svelte';
 	import Eye from '../icons/Eye.svelte';
@@ -293,6 +294,43 @@
 		}
 		if (!shift || start < 0) selectionAnchor = id;
 		selectedModelIds = next;
+	};
+
+	const applyToSelected = async (action: (list) => Promise<void>) => {
+		if (selectionBusy) return;
+		selectionBusy = true;
+		try {
+			await action((models ?? []).filter((item) => selectedModelIds.has(item.id)));
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			selectionBusy = false;
+		}
+	};
+
+	const setModelsActive = async (list, active: boolean) => {
+		await Promise.all(
+			list
+				.filter((model) => (model.is_active ?? true) !== active)
+				.map((model) => toggleModelById(localStorage.token, model.id))
+		);
+		await getModelList();
+		await _models.set(await getModels(localStorage.token));
+	};
+
+	const setModelsHidden = async (list, hidden: boolean) => {
+		await Promise.all(
+			list
+				.filter((model) => (model?.meta?.hidden ?? false) !== hidden)
+				.map((model) =>
+					updateModelById(localStorage.token, model.id, {
+						...model,
+						meta: { ...model.meta, hidden }
+					})
+				)
+		);
+		await getModelList();
+		await _models.set(await getModels(localStorage.token));
 	};
 
 	const clearSelection = () => {
@@ -1149,6 +1187,61 @@
 							>{$i18n.t('{{count}} selected', { count: selectedModelIds.size })}</span
 						>
 						<div class="flex items-center gap-0.5">
+							<Tooltip content={$i18n.t('Enable')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Enable')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => applyToSelected((list) => setModelsActive(list, true))}
+								>
+									<CheckCircle className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Disable')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Disable')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => applyToSelected((list) => setModelsActive(list, false))}
+								>
+									<Minus className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Show')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Show')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => applyToSelected((list) => setModelsHidden(list, false))}
+								>
+									<Eye className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Hide')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Hide')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => applyToSelected((list) => setModelsHidden(list, true))}
+								>
+									<EyeSlash className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Export')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Export')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => applyToSelected(downloadModels)}
+								>
+									<Download className="size-3.5" />
+								</button>
+							</Tooltip>
 							<Tooltip content={$i18n.t('Delete')}>
 								<button
 									type="button"
