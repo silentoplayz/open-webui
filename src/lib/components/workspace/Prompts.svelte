@@ -98,6 +98,12 @@
 	let createPrompt: PromptDraft | null = null;
 	let deletePrompt = null;
 
+	let selectedPromptIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
+
 	let owners: { id: string; name: string }[] = [];
 	let filters: WorkspaceFilters = { viewOption: '', permission: '', owners: [], tags: [] };
 	let filterMenu: FilterMenu;
@@ -226,6 +232,9 @@
 			if (res) {
 				prompts = res.items;
 				total = res.total;
+				selectedPromptIds = new Set(
+					[...selectedPromptIds].filter((id) => prompts.some((p) => p.id === id))
+				);
 				workspaceCounts.update((counts) => ({ ...counts, prompts: total }));
 
 				// get tags and owners
@@ -331,6 +340,61 @@
 		}
 	};
 
+	const selectPrompt = (id: string, shift = false) => {
+		if (selectionBusy) return;
+		const visible = (prompts ?? []).filter((p) => p.write_access).map((p) => p.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedPromptIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedPromptIds = next;
+	};
+
+	const clearSelection = () => {
+		if (selectionBusy) return;
+		selectedPromptIds = new Set();
+		selectionAnchor = null;
+	};
+
+	const deleteSelectedPrompts = async (ids: string[]) => {
+		if (selectionBusy || ids.length === 0) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				const res = await deletePromptById(localStorage.token, id).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (res) succeeded.add(id);
+			}
+			selectedPromptIds = new Set([...selectedPromptIds].filter((id) => !succeeded.has(id)));
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} prompts deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} prompts could not be deleted.', { count: ids.length - succeeded.size })
+				);
+			}
+		} finally {
+			selectionBusy = false;
+		}
+		page = 1;
+		await getPromptList();
+	};
+
 	const deleteHandler = async (prompt) => {
 		const command = prompt.command;
 
@@ -428,6 +492,24 @@
 
 <h1 class="sr-only">{$i18n.t('Prompts')}</h1>
 
+<svelte:window
+	on:keydown={(event) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			selectedPromptIds.size > 0 &&
+			document.getElementsByClassName('modal').length === 0 &&
+			!(
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+			)
+		) {
+			event.preventDefault();
+			clearSelection();
+		}
+	}}
+/>
+
 {#if loaded && prompts !== null}
 	<DeleteConfirmDialog
 		bind:show={showDeleteConfirm}
@@ -438,6 +520,13 @@
 			{$i18n.t('This will delete')} <span class="  font-normal">{deletePrompt.command}</span>.
 		</div>
 	</DeleteConfirmDialog>
+
+	<DeleteConfirmDialog
+		bind:show={showDeleteSelectedConfirm}
+		title={$i18n.t('Delete {{count}} prompts?', { count: deleteSelectedIds.length })}
+		confirmLabel={$i18n.t('Delete')}
+		on:confirm={() => deleteSelectedPrompts(deleteSelectedIds)}
+	/>
 
 	<Modal
 		bind:show={showCreateModal}
@@ -601,20 +690,65 @@
 				<div class="grid gap-y-0.5">
 					{#each prompts as prompt (prompt.id)}
 						<div
-							class="grid grid-cols-[minmax(0,1fr)_9rem_8rem_9.5rem] items-center gap-x-4 px-2 @max-[48rem]:grid-cols-[minmax(0,1fr)_7rem_9.5rem] @max-[48rem]:gap-x-3 @max-[36rem]:grid-cols-[minmax(0,1fr)_9.5rem] @max-[36rem]:gap-x-2 min-h-12 rounded-lg py-1.5 hover:bg-base-1000/[0.03] dark:hover:bg-base-0/[0.03] group cursor-pointer text-start"
+							class="grid grid-cols-[minmax(0,1fr)_9rem_8rem_9.5rem] items-center gap-x-4 px-2 @max-[48rem]:grid-cols-[minmax(0,1fr)_7rem_9.5rem] @max-[48rem]:gap-x-3 @max-[36rem]:grid-cols-[minmax(0,1fr)_9.5rem] @max-[36rem]:gap-x-2 min-h-12 rounded-lg py-1.5 hover:bg-base-1000/[0.03] dark:hover:bg-base-0/[0.03] group cursor-pointer text-start {selectedPromptIds.has(
+								prompt.id
+							)
+								? 'bg-base-1000/[0.03] dark:bg-base-0/[0.03]'
+								: ''} {shiftKey || selectedPromptIds.size > 0 ? 'select-none' : ''}"
 							role="presentation"
+							on:mousedown={(e) => {
+								if (e.shiftKey) e.preventDefault();
+							}}
 							on:click={(e) => {
 								if (shouldIgnoreRowClick(e.target)) return;
+								if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+									if (e.shiftKey || selectedPromptIds.size > 0) {
+										selectPrompt(prompt.id, e.shiftKey);
+										return;
+									}
+									if (!selectionBusy) selectionAnchor = prompt.id;
+								}
 								openPrompt(prompt);
 							}}
 						>
 							<div class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+								{#if selectedPromptIds.size > 0}
+									<button
+										type="button"
+										role="checkbox"
+										aria-checked={selectedPromptIds.has(prompt.id)}
+										disabled={selectionBusy || !prompt.write_access}
+										aria-label={$i18n.t('Select {{name}}', { name: prompt.name })}
+										class="me-1.5 flex size-3.5 shrink-0 self-center items-center justify-center rounded border disabled:opacity-40 {selectedPromptIds.has(
+											prompt.id
+										)
+											? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+											: 'border-base-300 dark:border-base-600'}"
+										on:click|stopPropagation={(event) => selectPrompt(prompt.id, event.shiftKey)}
+									>
+										{#if selectedPromptIds.has(prompt.id)}<Check
+												className="size-2.5"
+												strokeWidth="2"
+											/>{/if}
+									</button>
+								{/if}
 								<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
 									<div class="flex min-w-0 items-center gap-2 overflow-hidden">
 										<div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
 											<Tooltip content={prompt.name} className="min-w-0" placement="top-start">
 												<a
 													href={`/workspace/prompts/${prompt.id}`}
+													on:click={(e) => {
+														if (
+															!e.metaKey &&
+															!e.ctrlKey &&
+															!e.altKey &&
+															(e.shiftKey || selectedPromptIds.size > 0)
+														) {
+															e.preventDefault();
+															selectPrompt(prompt.id, e.shiftKey);
+														}
+													}}
 													class="focus-ring block truncate rounded text-[0.8125rem] leading-5 text-base-800 group-hover:underline focus-visible:underline dark:text-base-200"
 													>{prompt.name}</a
 												>
@@ -637,7 +771,12 @@
 								</div>
 							</div>
 
-							<div class="@max-[48rem]:hidden min-w-0 text-xs text-base-600 dark:text-base-400">
+							<div
+								class="@max-[48rem]:hidden min-w-0 text-xs text-base-600 dark:text-base-400 {shiftKey ||
+								selectedPromptIds.size > 0
+									? 'pointer-events-none'
+									: ''}"
+							>
 								<ProfilePreview
 									user={prompt?.user ?? null}
 									side="bottom"
@@ -672,7 +811,7 @@
 							</Tooltip>
 							<div class="flex min-w-0 items-center justify-end gap-1.5">
 								<div class="flex shrink-0 flex-row items-center gap-1.5 self-center">
-									{#if shiftKey}
+									{#if shiftKey && selectedPromptIds.size === 0}
 										<Tooltip content={$i18n.t('Delete')}>
 											<button
 												class="flex size-6 items-center justify-center rounded-lg text-base-400 transition dark:text-base-500 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -798,6 +937,44 @@
 					{/each}
 				</div>
 			</div>
+
+			{#if selectedPromptIds.size > 0}
+				<div
+					class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+					aria-busy={selectionBusy}
+				>
+					<span role="status"
+						>{$i18n.t('{{count}} selected', { count: selectedPromptIds.size })}</span
+					>
+					<div class="flex items-center gap-0.5">
+						<Tooltip content={$i18n.t('Delete')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Delete')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => {
+									deleteSelectedIds = [...selectedPromptIds];
+									showDeleteSelectedConfirm = true;
+								}}
+							>
+								<GarbageBin className="size-3.5" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Clear selection')}>
+							<button
+								type="button"
+								disabled={selectionBusy}
+								class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+								aria-label={$i18n.t('Clear selection')}
+								on:click={clearSelection}
+							>
+								<XMark className="size-3.5" strokeWidth="1.7" />
+							</button>
+						</Tooltip>
+					</div>
+				</div>
+			{/if}
 
 			{#if total > 30}
 				<div class="flex justify-center mt-4 mb-2">

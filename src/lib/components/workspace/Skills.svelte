@@ -53,6 +53,7 @@
 	import GarbageBin from '../icons/GarbageBin.svelte';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import XMark from '../icons/XMark.svelte';
+	import Check from '../icons/Check.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import Badge from '$lib/components/common/Badge.svelte';
 	import Switch from '../common/Switch.svelte';
@@ -103,6 +104,15 @@
 	import ChevronUp from '../icons/ChevronUp.svelte';
 
 	let shiftKey = false;
+
+	let selectedSkillIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
+	$: selectedSkillIds = new Set(
+		[...selectedSkillIds].filter((id) => (filteredItems ?? []).some((item) => item.id === id))
+	);
 	let loaded = false;
 
 	let importInputElement: HTMLInputElement;
@@ -295,6 +305,66 @@
 		}
 	};
 
+	const selectSkill = (id: string, shift = false) => {
+		if (selectionBusy) return;
+		const visible = (filteredItems ?? [])
+			.filter((item) => item.write_access)
+			.map((item) => item.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedSkillIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedSkillIds = next;
+	};
+
+	const clearSelection = () => {
+		if (selectionBusy) return;
+		selectedSkillIds = new Set();
+		selectionAnchor = null;
+	};
+
+	const deleteSelectedSkills = async (ids: string[]) => {
+		if (selectionBusy || ids.length === 0) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				const res = await deleteSkillById(localStorage.token, id).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (res) {
+					succeeded.add(id);
+				}
+			}
+			selectedSkillIds = new Set([...selectedSkillIds].filter((id) => !succeeded.has(id)));
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} skills deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} skills could not be deleted.', { count: ids.length - succeeded.size })
+				);
+			}
+		} finally {
+			selectionBusy = false;
+		}
+		page = 1;
+		await loadSkillItems();
+		await _skills.set(await getSkills(localStorage.token));
+	};
+
 	const deleteHandler = async (skill) => {
 		const res = await deleteSkillById(localStorage.token, skill.id).catch((error) => {
 			toast.error(`${error}`);
@@ -359,6 +429,31 @@
 	});
 	import PageTitle from '$lib/components/common/PageTitle.svelte';
 </script>
+
+<svelte:window
+	on:keydown={(event) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			selectedSkillIds.size > 0 &&
+			document.getElementsByClassName('modal').length === 0 &&
+			!(
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+			)
+		) {
+			event.preventDefault();
+			clearSelection();
+		}
+	}}
+/>
+
+<DeleteConfirmDialog
+	bind:show={showDeleteSelectedConfirm}
+	title={$i18n.t('Delete {{count}} skills?', { count: deleteSelectedIds.length })}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={() => deleteSelectedSkills(deleteSelectedIds)}
+/>
 
 <WorkspaceAccessModal bind:this={accessModal} resourceType="skills" onUpdated={loadSkillItems} />
 
@@ -519,20 +614,65 @@
 				<div class="grid gap-y-0.5">
 					{#each filteredItems as skill (skill.id)}
 						<div
-							class="grid grid-cols-[minmax(0,1fr)_9rem_8rem_9.5rem] items-center gap-x-4 px-2 @max-[48rem]:grid-cols-[minmax(0,1fr)_7rem_9.5rem] @max-[48rem]:gap-x-3 @max-[36rem]:grid-cols-[minmax(0,1fr)_9.5rem] @max-[36rem]:gap-x-2 min-h-12 rounded-lg py-1.5 hover:bg-base-1000/[0.03] dark:hover:bg-base-0/[0.03] group cursor-pointer text-start"
+							class="grid grid-cols-[minmax(0,1fr)_9rem_8rem_9.5rem] items-center gap-x-4 px-2 @max-[48rem]:grid-cols-[minmax(0,1fr)_7rem_9.5rem] @max-[48rem]:gap-x-3 @max-[36rem]:grid-cols-[minmax(0,1fr)_9.5rem] @max-[36rem]:gap-x-2 min-h-12 rounded-lg py-1.5 hover:bg-base-1000/[0.03] dark:hover:bg-base-0/[0.03] group cursor-pointer text-start {selectedSkillIds.has(
+								skill.id
+							)
+								? 'bg-base-1000/[0.03] dark:bg-base-0/[0.03]'
+								: ''} {shiftKey || selectedSkillIds.size > 0 ? 'select-none' : ''}"
 							role="presentation"
+							on:mousedown={(e) => {
+								if (e.shiftKey) e.preventDefault();
+							}}
 							on:click={(e) => {
 								if (shouldIgnoreRowClick(e.target)) return;
+								if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+									if (e.shiftKey || selectedSkillIds.size > 0) {
+										selectSkill(skill.id, e.shiftKey);
+										return;
+									}
+									if (!selectionBusy) selectionAnchor = skill.id;
+								}
 								openSkill(skill);
 							}}
 						>
 							<div class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+								{#if selectedSkillIds.size > 0}
+									<button
+										type="button"
+										role="checkbox"
+										aria-checked={selectedSkillIds.has(skill.id)}
+										disabled={selectionBusy || !skill.write_access}
+										aria-label={$i18n.t('Select {{name}}', { name: skill.name })}
+										class="me-1.5 flex size-3.5 shrink-0 self-center items-center justify-center rounded border disabled:opacity-40 {selectedSkillIds.has(
+											skill.id
+										)
+											? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+											: 'border-base-300 dark:border-base-600'}"
+										on:click|stopPropagation={(event) => selectSkill(skill.id, event.shiftKey)}
+									>
+										{#if selectedSkillIds.has(skill.id)}<Check
+												className="size-2.5"
+												strokeWidth="2"
+											/>{/if}
+									</button>
+								{/if}
 								<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
 									<div class="flex min-w-0 items-center gap-2 overflow-hidden">
 										<div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
 											<Tooltip content={skill.id} className="min-w-0" placement="top-start">
 												<a
 													href={`/workspace/skills/edit?id=${encodeURIComponent(skill.id)}`}
+													on:click={(e) => {
+														if (
+															!e.metaKey &&
+															!e.ctrlKey &&
+															!e.altKey &&
+															(e.shiftKey || selectedSkillIds.size > 0)
+														) {
+															e.preventDefault();
+															selectSkill(skill.id, e.shiftKey);
+														}
+													}}
 													class="focus-ring block truncate rounded text-[0.8125rem] leading-5 text-base-800 group-hover:underline focus-visible:underline dark:text-base-200"
 													>{resolveLocalizedResource(skill, $i18n.language)}</a
 												>
@@ -563,7 +703,12 @@
 								</div>
 							</div>
 
-							<div class="@max-[48rem]:hidden min-w-0 text-xs text-base-600 dark:text-base-400">
+							<div
+								class="@max-[48rem]:hidden min-w-0 text-xs text-base-600 dark:text-base-400 {shiftKey ||
+								selectedSkillIds.size > 0
+									? 'pointer-events-none'
+									: ''}"
+							>
 								<ProfilePreview user={skill?.user ?? null} side="bottom" className="w-full min-w-0">
 									<span class="flex w-full min-w-0 items-center gap-2">
 										<ProfileImage
@@ -595,7 +740,7 @@
 							<div class="flex min-w-0 items-center justify-end gap-1.5">
 								{#if skill.write_access}
 									<div class="flex shrink-0 flex-row items-center self-center">
-										{#if shiftKey}
+										{#if shiftKey && selectedSkillIds.size === 0}
 											<Tooltip content={$i18n.t('Delete')}>
 												<button
 													class="flex size-6 items-center justify-center rounded-lg text-base-400 transition dark:text-base-500"
@@ -713,6 +858,43 @@
 					{/each}
 				</div>
 			</div>
+			{#if selectedSkillIds.size > 0}
+				<div
+					class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+					aria-busy={selectionBusy}
+				>
+					<span role="status"
+						>{$i18n.t('{{count}} selected', { count: selectedSkillIds.size })}</span
+					>
+					<div class="flex items-center gap-0.5">
+						<Tooltip content={$i18n.t('Delete')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Delete')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => {
+									deleteSelectedIds = [...selectedSkillIds];
+									showDeleteSelectedConfirm = true;
+								}}
+							>
+								<GarbageBin className="size-3.5" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Clear selection')}>
+							<button
+								type="button"
+								disabled={selectionBusy}
+								class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+								aria-label={$i18n.t('Clear selection')}
+								on:click={clearSelection}
+							>
+								<XMark className="size-3.5" strokeWidth="1.7" />
+							</button>
+						</Tooltip>
+					</div>
+				</div>
+			{/if}
 
 			{#if total > 30}
 				<div class="flex justify-center mt-4 mb-2">

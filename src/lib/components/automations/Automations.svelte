@@ -50,6 +50,7 @@
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
+	import Check from '$lib/components/icons/Check.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
@@ -80,6 +81,15 @@
 
 	let showDeleteConfirm = false;
 	let shiftKey = false;
+
+	let selectedAutomationIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
+	$: selectedAutomationIds = new Set(
+		[...selectedAutomationIds].filter((id) => (automations ?? []).some((item) => item.id === id))
+	);
 	let deleteTarget: AutomationResponse | null = null;
 	let openAutomationMenuId: string | null = null;
 
@@ -285,6 +295,68 @@
 		}
 	};
 
+	const selectAutomation = (id: string, shift = false) => {
+		if (selectionBusy) return;
+		const visible = (automations ?? []).filter((item) => canShare(item)).map((item) => item.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedAutomationIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedAutomationIds = next;
+	};
+
+	const clearSelection = () => {
+		if (selectionBusy) return;
+		selectedAutomationIds = new Set();
+		selectionAnchor = null;
+	};
+
+	const deleteSelectedAutomations = async (ids: string[]) => {
+		if (selectionBusy || ids.length === 0) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				const res = await deleteAutomationById(localStorage.token, id).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (res) {
+					succeeded.add(id);
+					closePageTabs(`/automations/${id}`);
+				}
+			}
+			selectedAutomationIds = new Set(
+				[...selectedAutomationIds].filter((id) => !succeeded.has(id))
+			);
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} automations deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} automations could not be deleted.', {
+						count: ids.length - succeeded.size
+					})
+				);
+			}
+		} finally {
+			selectionBusy = false;
+		}
+		page = 1;
+		await getAutomationList();
+	};
+
 	const deleteHandler = async (automation: AutomationResponse) => {
 		const res = await deleteAutomationById(localStorage.token, automation.id).catch((err) => {
 			toast.error(`${err}`);
@@ -459,6 +531,31 @@
 	});
 	import PageTitle from '$lib/components/common/PageTitle.svelte';
 </script>
+
+<svelte:window
+	on:keydown={(event) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			selectedAutomationIds.size > 0 &&
+			document.getElementsByClassName('modal').length === 0 &&
+			!(
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+			)
+		) {
+			event.preventDefault();
+			clearSelection();
+		}
+	}}
+/>
+
+<DeleteConfirmDialog
+	bind:show={showDeleteSelectedConfirm}
+	title={$i18n.t('Delete {{count}} automations?', { count: deleteSelectedIds.length })}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={() => deleteSelectedAutomations(deleteSelectedIds)}
+/>
 
 <!-- LICENSE covers this Open WebUI browser-title identifier.
 	Do not alter, remove, obscure, or replace it except as LICENSE permits:
@@ -683,19 +780,65 @@
 					{#each automations as automation (automation.id)}
 						<div
 							role="presentation"
-							class="group flex min-h-8 w-full cursor-pointer items-center gap-2 overflow-hidden rounded-xl px-2 py-1 text-start"
+							class="group flex min-h-8 w-full cursor-pointer items-center gap-2 overflow-hidden rounded-xl px-2 py-1 text-start {selectedAutomationIds.has(
+								automation.id
+							)
+								? 'bg-base-1000/[0.03] dark:bg-base-0/[0.03]'
+								: ''} {shiftKey || selectedAutomationIds.size > 0 ? 'select-none' : ''}"
+							on:mousedown={(e) => {
+								if (e.shiftKey) e.preventDefault();
+							}}
 							on:click={(e) => {
 								if (e.target instanceof Element && e.target.closest('a')) return;
+								if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+									if (e.shiftKey || selectedAutomationIds.size > 0) {
+										selectAutomation(automation.id, e.shiftKey);
+										return;
+									}
+									if (!selectionBusy) selectionAnchor = automation.id;
+								}
 								goto(`/automations/${automation.id}`);
 							}}
 						>
 							<div class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+								{#if selectedAutomationIds.size > 0}
+									<button
+										type="button"
+										role="checkbox"
+										aria-checked={selectedAutomationIds.has(automation.id)}
+										disabled={selectionBusy || !canShare(automation)}
+										aria-label={$i18n.t('Select {{name}}', { name: automation.name })}
+										class="me-1.5 flex size-3.5 shrink-0 self-center items-center justify-center rounded border disabled:opacity-40 {selectedAutomationIds.has(
+											automation.id
+										)
+											? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+											: 'border-base-300 dark:border-base-600'}"
+										on:click|stopPropagation={(event) =>
+											selectAutomation(automation.id, event.shiftKey)}
+									>
+										{#if selectedAutomationIds.has(automation.id)}<Check
+												className="size-2.5"
+												strokeWidth="2"
+											/>{/if}
+									</button>
+								{/if}
 								<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
 									<div class="flex min-w-0 items-center gap-2 overflow-hidden">
 										<div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
 											<Tooltip content={automation.name} className="min-w-0" placement="top-start">
 												<a
 													href={`/automations/${automation.id}`}
+													on:click={(e) => {
+														if (
+															!e.metaKey &&
+															!e.ctrlKey &&
+															!e.altKey &&
+															(e.shiftKey || selectedAutomationIds.size > 0)
+														) {
+															e.preventDefault();
+															selectAutomation(automation.id, e.shiftKey);
+														}
+													}}
 													class="focus-ring block truncate rounded text-[0.8125rem] leading-5 text-base-800 group-hover:underline focus-visible:underline dark:text-base-200"
 													>{automation.name}</a
 												>
@@ -718,7 +861,13 @@
 
 							<!-- The owner's avatar beside the last run, like chats in the folder view. -->
 							<div class="flex w-28 shrink-0 items-center justify-end gap-2 self-center">
-								<div class="hidden shrink-0 md:flex" role="presentation" on:click|stopPropagation>
+								<div
+									class="hidden shrink-0 md:flex {shiftKey || selectedAutomationIds.size > 0
+										? 'pointer-events-none'
+										: ''}"
+									role="presentation"
+									on:click|stopPropagation
+								>
 									<ChatParticipants
 										owner={{ id: automation.user_id, name: automation.user?.name ?? null }}
 									/>
@@ -739,10 +888,10 @@
 							</div>
 
 							<div class="flex shrink-0 flex-row items-center self-center">
-								{#if shiftKey && !canShare(automation)}
+								{#if shiftKey && selectedAutomationIds.size === 0 && !canShare(automation)}
 									<!-- Same space as the delete button, so the columns stay lined up. -->
 									<div class="size-6"></div>
-								{:else if shiftKey}
+								{:else if shiftKey && selectedAutomationIds.size === 0}
 									<Tooltip content={$i18n.t('Delete')}>
 										<button
 											class="flex size-6 items-center justify-center rounded-lg text-base-400 transition dark:text-base-500"
@@ -825,6 +974,43 @@
 						</div>
 					{/each}
 				</div>
+				{#if selectedAutomationIds.size > 0}
+					<div
+						class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+						aria-busy={selectionBusy}
+					>
+						<span role="status"
+							>{$i18n.t('{{count}} selected', { count: selectedAutomationIds.size })}</span
+						>
+						<div class="flex items-center gap-0.5">
+							<Tooltip content={$i18n.t('Delete')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Delete')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => {
+										deleteSelectedIds = [...selectedAutomationIds];
+										showDeleteSelectedConfirm = true;
+									}}
+								>
+									<GarbageBin className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Clear selection')}>
+								<button
+									type="button"
+									disabled={selectionBusy}
+									class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+									aria-label={$i18n.t('Clear selection')}
+									on:click={clearSelection}
+								>
+									<XMark className="size-3.5" strokeWidth="1.7" />
+								</button>
+							</Tooltip>
+						</div>
+					</div>
+				{/if}
 
 				{#if (total ?? 0) > 30}
 					<div class="flex justify-center mt-4 mb-2">

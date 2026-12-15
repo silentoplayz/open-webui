@@ -76,6 +76,7 @@
 	import Switch from '../common/Switch.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import XMark from '../icons/XMark.svelte';
+	import Check from '../icons/Check.svelte';
 	import EyeSlash from '../icons/EyeSlash.svelte';
 	import Eye from '../icons/Eye.svelte';
 	import ChevronDown from '../icons/ChevronDown.svelte';
@@ -88,6 +89,15 @@
 	import Badge from '$lib/components/common/Badge.svelte';
 
 	let shiftKey = false;
+
+	let selectedModelIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
+	$: selectedModelIds = new Set(
+		[...selectedModelIds].filter((id) => (models ?? []).some((item) => item.id === id))
+	);
 
 	let importFiles;
 	let modelsImportInputElement: HTMLInputElement;
@@ -262,6 +272,64 @@
 		} catch (err) {
 			console.error(err);
 		}
+	};
+
+	const selectModel = (id: string, shift = false) => {
+		if (selectionBusy) return;
+		const visible = (models ?? []).filter((item) => item.write_access).map((item) => item.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedModelIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedModelIds = next;
+	};
+
+	const clearSelection = () => {
+		if (selectionBusy) return;
+		selectedModelIds = new Set();
+		selectionAnchor = null;
+	};
+
+	const deleteSelectedModels = async (ids: string[]) => {
+		if (selectionBusy || ids.length === 0) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				const res = await deleteModelById(localStorage.token, id).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (res) {
+					succeeded.add(id);
+				}
+			}
+			selectedModelIds = new Set([...selectedModelIds].filter((id) => !succeeded.has(id)));
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} models deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} models could not be deleted.', { count: ids.length - succeeded.size })
+				);
+			}
+		} finally {
+			selectionBusy = false;
+		}
+		page = 1;
+		await getModelList();
+		await _models.set(await getModels(localStorage.token));
 	};
 
 	const deleteModelHandler = async (model) => {
@@ -533,6 +601,31 @@
 	import PageTitle from '$lib/components/common/PageTitle.svelte';
 </script>
 
+<svelte:window
+	on:keydown={(event) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			selectedModelIds.size > 0 &&
+			document.getElementsByClassName('modal').length === 0 &&
+			!(
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+			)
+		) {
+			event.preventDefault();
+			clearSelection();
+		}
+	}}
+/>
+
+<ModelDeleteConfirmDialog
+	bind:show={showDeleteSelectedConfirm}
+	title={$i18n.t('Delete {{count}} models?', { count: deleteSelectedIds.length })}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={() => deleteSelectedModels(deleteSelectedIds)}
+/>
+
 <WorkspaceAccessModal bind:this={accessModal} resourceType="models" onUpdated={getModelList} />
 
 <!-- LICENSE covers this Open WebUI browser-title identifier.
@@ -763,15 +856,49 @@
 							<div
 								class="grid grid-cols-[minmax(0,1fr)_9rem_8rem_9.5rem] items-center gap-x-4 px-2 @max-[48rem]:grid-cols-[minmax(0,1fr)_7rem_9.5rem] @max-[48rem]:gap-x-3 @max-[36rem]:grid-cols-[minmax(0,1fr)_9.5rem] @max-[36rem]:gap-x-2 min-h-12 rounded-lg py-1.5 hover:bg-base-1000/[0.03] dark:hover:bg-base-0/[0.03] group text-start {model.write_access
 									? 'cursor-pointer'
-									: ''} {model?.meta?.hidden ? 'opacity-50 dark:opacity-50' : ''}"
+									: ''} {model?.meta?.hidden
+									? 'opacity-50 dark:opacity-50'
+									: ''} {selectedModelIds.has(model.id)
+									? 'bg-base-1000/[0.03] dark:bg-base-0/[0.03]'
+									: ''} {shiftKey || selectedModelIds.size > 0 ? 'select-none' : ''}"
 								id="model-item-{model.id}"
 								role="presentation"
+								on:mousedown={(e) => {
+									if (e.shiftKey) e.preventDefault();
+								}}
 								on:click={(e) => {
 									if (shouldIgnoreRowClick(e.target)) return;
+									if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+										if (e.shiftKey || selectedModelIds.size > 0) {
+											selectModel(model.id, e.shiftKey);
+											return;
+										}
+										if (!selectionBusy) selectionAnchor = model.id;
+									}
 									openModel(model);
 								}}
 							>
 								<div class="flex min-w-0 items-center gap-2">
+									{#if selectedModelIds.size > 0}
+										<button
+											type="button"
+											role="checkbox"
+											aria-checked={selectedModelIds.has(model.id)}
+											disabled={selectionBusy || !model.write_access}
+											aria-label={$i18n.t('Select {{name}}', { name: localizedModelName })}
+											class="me-1.5 flex size-3.5 shrink-0 self-center items-center justify-center rounded border disabled:opacity-40 {selectedModelIds.has(
+												model.id
+											)
+												? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+												: 'border-base-300 dark:border-base-600'}"
+											on:click|stopPropagation={(event) => selectModel(model.id, event.shiftKey)}
+										>
+											{#if selectedModelIds.has(model.id)}<Check
+													className="size-2.5"
+													strokeWidth="2"
+												/>{/if}
+										</button>
+									{/if}
 									<div class="shrink-0 self-center">
 										<div
 											class="{model.is_active ? '' : 'opacity-50 dark:opacity-50'} bg-transparent"
@@ -799,6 +926,17 @@
 														{#if model.write_access}
 															<a
 																href={`/workspace/models/edit?id=${encodeURIComponent(model.id)}`}
+																on:click={(e) => {
+																	if (
+																		!e.metaKey &&
+																		!e.ctrlKey &&
+																		!e.altKey &&
+																		(e.shiftKey || selectedModelIds.size > 0)
+																	) {
+																		e.preventDefault();
+																		selectModel(model.id, e.shiftKey);
+																	}
+																}}
 																class="focus-ring block truncate rounded text-[0.8125rem] leading-5 text-base-800 group-hover:underline focus-visible:underline dark:text-base-200"
 																>{localizedModelName}</a
 															>
@@ -847,7 +985,12 @@
 									</div>
 								</div>
 
-								<div class="@max-[48rem]:hidden min-w-0 text-xs text-base-600 dark:text-base-400">
+								<div
+									class="@max-[48rem]:hidden min-w-0 text-xs text-base-600 dark:text-base-400 {shiftKey ||
+									selectedModelIds.size > 0
+										? 'pointer-events-none'
+										: ''}"
+								>
 									<ProfilePreview
 										user={model?.user ?? null}
 										side="bottom"
@@ -882,7 +1025,7 @@
 								</Tooltip>
 								<div class="flex min-w-0 items-center justify-end gap-1.5">
 									<div class="flex shrink-0 flex-row items-center gap-1.5 self-center">
-										{#if shiftKey && model.write_access}
+										{#if shiftKey && model.write_access && selectedModelIds.size === 0}
 											<Tooltip content={model?.meta?.hidden ? $i18n.t('Show') : $i18n.t('Hide')}>
 												<button
 													class="flex size-6 items-center justify-center rounded-lg text-base-400 transition dark:text-base-500"
@@ -997,6 +1140,43 @@
 						{/each}
 					</div>
 				</div>
+				{#if selectedModelIds.size > 0}
+					<div
+						class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+						aria-busy={selectionBusy}
+					>
+						<span role="status"
+							>{$i18n.t('{{count}} selected', { count: selectedModelIds.size })}</span
+						>
+						<div class="flex items-center gap-0.5">
+							<Tooltip content={$i18n.t('Delete')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Delete')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => {
+										deleteSelectedIds = [...selectedModelIds];
+										showDeleteSelectedConfirm = true;
+									}}
+								>
+									<GarbageBin className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Clear selection')}>
+								<button
+									type="button"
+									disabled={selectionBusy}
+									class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+									aria-label={$i18n.t('Clear selection')}
+									on:click={clearSelection}
+								>
+									<XMark className="size-3.5" strokeWidth="1.7" />
+								</button>
+							</Tooltip>
+						</div>
+					</div>
+				{/if}
 
 				{#if total > 30}
 					<Pagination bind:page count={total} perPage={30} />

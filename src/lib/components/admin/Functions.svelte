@@ -41,6 +41,7 @@
 	import GarbageBin from '../icons/GarbageBin.svelte';
 	import Search from '../icons/Search.svelte';
 	import XMark from '../icons/XMark.svelte';
+	import Check from '../icons/Check.svelte';
 	import ImportModal from '../ImportModal.svelte';
 	import CommunityDiscover from '../workspace/common/CommunityDiscover.svelte';
 	import FunctionEditor from './Functions/FunctionEditor.svelte';
@@ -58,6 +59,15 @@
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	let shiftKey = false;
+
+	let selectedFunctionIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
+	$: selectedFunctionIds = new Set(
+		[...selectedFunctionIds].filter((id) => (filteredItems ?? []).some((item) => item.id === id))
+	);
 
 	let functionsImportInputElement: HTMLInputElement;
 	let importFiles;
@@ -294,6 +304,66 @@
 		}
 	};
 
+	const selectFunction = (id: string, shift = false) => {
+		if (selectionBusy) return;
+		const visible = (filteredItems ?? []).filter((item) => true).map((item) => item.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedFunctionIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedFunctionIds = next;
+	};
+
+	const clearSelection = () => {
+		if (selectionBusy) return;
+		selectedFunctionIds = new Set();
+		selectionAnchor = null;
+	};
+
+	const deleteSelectedFunctions = async (ids: string[]) => {
+		if (selectionBusy || ids.length === 0) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				const res = await deleteFunctionById(localStorage.token, id).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (res) {
+					succeeded.add(id);
+				}
+			}
+			selectedFunctionIds = new Set([...selectedFunctionIds].filter((id) => !succeeded.has(id)));
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} functions deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} functions could not be deleted.', {
+						count: ids.length - succeeded.size
+					})
+				);
+			}
+		} finally {
+			selectionBusy = false;
+		}
+		functions = functions.filter((f) => !succeeded.has(f.id));
+		_functions.set(await getFunctions(localStorage.token));
+		models.set(await getModels(localStorage.token, false, true));
+	};
+
 	const deleteHandler = async (func) => {
 		const res = await deleteFunctionById(localStorage.token, func.id).catch((error) => {
 			toast.error(`${error}`);
@@ -409,6 +479,32 @@
 		window.removeEventListener('message', receiveCommunityFunction);
 	});
 </script>
+
+<svelte:window
+	on:keydown|capture={(event) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			selectedFunctionIds.size > 0 &&
+			!(
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+			) &&
+			[...document.getElementsByClassName('modal')].at(-1)?.contains(listElement)
+		) {
+			event.preventDefault();
+			event.stopPropagation();
+			clearSelection();
+		}
+	}}
+/>
+
+<DeleteConfirmDialog
+	bind:show={showDeleteSelectedConfirm}
+	title={$i18n.t('Delete {{count}} functions?', { count: deleteSelectedIds.length })}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={() => deleteSelectedFunctions(deleteSelectedIds)}
+/>
 
 <svelte:head>
 	<!-- LICENSE covers this Open WebUI browser-title identifier.
@@ -576,14 +672,48 @@
 					<div class="grid gap-y-0.5">
 						{#each filteredItems as func (func.id)}
 							<div
-								class="group flex min-h-8 w-full cursor-pointer items-center gap-2 overflow-hidden rounded-xl px-2 py-1 text-start"
+								class="group flex min-h-8 w-full cursor-pointer items-center gap-2 overflow-hidden rounded-xl px-2 py-1 text-start {selectedFunctionIds.has(
+									func.id
+								)
+									? 'bg-base-1000/[0.03] dark:bg-base-0/[0.03]'
+									: ''} {shiftKey || selectedFunctionIds.size > 0 ? 'select-none' : ''}"
 								role="presentation"
+								on:mousedown={(e) => {
+									if (e.shiftKey) e.preventDefault();
+								}}
 								on:click={(e) => {
 									if (shouldIgnoreRowClick(e.target)) return;
+									if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+										if (e.shiftKey || selectedFunctionIds.size > 0) {
+											selectFunction(func.id, e.shiftKey);
+											return;
+										}
+										if (!selectionBusy) selectionAnchor = func.id;
+									}
 									openFunction(func);
 								}}
 							>
 								<div class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+									{#if selectedFunctionIds.size > 0}
+										<button
+											type="button"
+											role="checkbox"
+											aria-checked={selectedFunctionIds.has(func.id)}
+											disabled={selectionBusy || !true}
+											aria-label={$i18n.t('Select {{name}}', { name: func.name })}
+											class="me-1.5 flex size-3.5 shrink-0 self-center items-center justify-center rounded border disabled:opacity-40 {selectedFunctionIds.has(
+												func.id
+											)
+												? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+												: 'border-base-300 dark:border-base-600'}"
+											on:click|stopPropagation={(event) => selectFunction(func.id, event.shiftKey)}
+										>
+											{#if selectedFunctionIds.has(func.id)}<Check
+													className="size-2.5"
+													strokeWidth="2"
+												/>{/if}
+										</button>
+									{/if}
 									<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
 										<div class="flex min-w-0 items-center gap-2 overflow-hidden">
 											<div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
@@ -597,8 +727,18 @@
 													<button
 														type="button"
 														class="focus-ring block max-w-full truncate rounded text-start text-[0.8125rem] leading-5 text-base-800 group-hover:underline focus-visible:underline dark:text-base-200"
-														on:click={() => openFunction(func)}
-														>{resolveLocalizedResource(func, $i18n.language)}</button
+														on:click={(e) => {
+															if (
+																!e.metaKey &&
+																!e.ctrlKey &&
+																!e.altKey &&
+																(e.shiftKey || selectedFunctionIds.size > 0)
+															) {
+																selectFunction(func.id, e.shiftKey);
+																return;
+															}
+															openFunction(func);
+														}}>{resolveLocalizedResource(func, $i18n.language)}</button
 													>
 												</Tooltip>
 
@@ -644,7 +784,10 @@
 								</div>
 
 								<div
-									class="hidden max-w-44 shrink-0 self-center truncate text-end text-[0.6875rem] leading-5 text-base-500 dark:text-base-500 md:block"
+									class="hidden max-w-44 shrink-0 self-center truncate text-end text-[0.6875rem] leading-5 text-base-500 dark:text-base-500 md:block {shiftKey ||
+									selectedFunctionIds.size > 0
+										? 'pointer-events-none'
+										: ''}"
 								>
 									<ProfilePreview user={func?.user ?? null} side="left">
 										<span class="flex max-w-44 items-center gap-1.75">
@@ -664,7 +807,7 @@
 								</div>
 
 								<div class="ms-2 flex shrink-0 flex-row items-center gap-1.5 self-center">
-									{#if shiftKey}
+									{#if shiftKey && selectedFunctionIds.size === 0}
 										<Tooltip content={$i18n.t('Delete')}>
 											<button
 												class="flex size-6 items-center justify-center rounded-lg text-base-400 transition dark:text-base-500"
@@ -800,6 +943,43 @@
 						{/each}
 					</div>
 				</div>
+				{#if selectedFunctionIds.size > 0}
+					<div
+						class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+						aria-busy={selectionBusy}
+					>
+						<span role="status"
+							>{$i18n.t('{{count}} selected', { count: selectedFunctionIds.size })}</span
+						>
+						<div class="flex items-center gap-0.5">
+							<Tooltip content={$i18n.t('Delete')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Delete')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => {
+										deleteSelectedIds = [...selectedFunctionIds];
+										showDeleteSelectedConfirm = true;
+									}}
+								>
+									<GarbageBin className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Clear selection')}>
+								<button
+									type="button"
+									disabled={selectionBusy}
+									class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+									aria-label={$i18n.t('Clear selection')}
+									on:click={clearSelection}
+								>
+									<XMark className="size-3.5" strokeWidth="1.7" />
+								</button>
+							</Tooltip>
+						</div>
+					</div>
+				{/if}
 			{:else}
 				<div class="flex w-full flex-col items-center justify-center py-16 pb-24">
 					<div class="max-w-sm text-center text-base-900 dark:text-base-100">

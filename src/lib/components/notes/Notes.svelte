@@ -20,7 +20,8 @@
 	dayjs.extend(duration);
 	dayjs.extend(relativeTime);
 
-	import { onMount, getContext, tick } from 'svelte';
+	import { onMount, getContext, setContext, tick } from 'svelte';
+	import { writable } from 'svelte/store';
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
@@ -77,6 +78,52 @@
 	let openNoteMenuId: string | null = null;
 	let showDeleteConfirm = false;
 	let shiftKey = false;
+
+	const selectedNoteIds = writable(new Set<string>());
+	const selectionBusy = writable(false);
+	let selectionAnchor: string | null = null;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
+	const noteSelection = {
+		ids: selectedNoteIds,
+		busy: selectionBusy,
+		setAnchor(id: string) {
+			if (!$selectionBusy) selectionAnchor = id;
+		},
+		clear() {
+			if ($selectionBusy) return;
+			selectedNoteIds.set(new Set());
+			selectionAnchor = null;
+		},
+		select(id: string, shift = false) {
+			if ($selectionBusy) return;
+			const visible = groupNotes(items ?? [])
+				.flatMap(([, list]) => list)
+				.filter((note) => note.user_id === $user?.id || $user?.role === 'admin')
+				.map((note) => note.id);
+			const index = visible.indexOf(id);
+			if (index < 0) return;
+			const next = new Set([...$selectedNoteIds].filter((id) => visible.includes(id)));
+			const remove = next.has(id);
+			const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+			if (shift && !remove && start >= 0) {
+				for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+					next.add(id);
+				}
+			} else if (remove) {
+				next.delete(id);
+			} else {
+				next.add(id);
+			}
+			if (!shift || start < 0) selectionAnchor = id;
+			selectedNoteIds.set(next);
+		}
+	};
+	setContext('notes-selection', noteSelection);
+	$: selectedNoteIds.update(
+		(selected) =>
+			new Set([...selected].filter((id) => (items ?? []).some((note) => note.id === id)))
+	);
 
 	let notes = {};
 
@@ -189,6 +236,41 @@
 			pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
 			getItemsPage(true);
 		}
+	};
+
+	const deleteSelectedNotes = async (ids: string[]) => {
+		if ($selectionBusy || ids.length === 0) return;
+		selectionBusy.set(true);
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				const res = await deleteNoteById(localStorage.token, id).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (res) {
+					succeeded.add(id);
+					closePageTabs(`/notes/${id}`);
+				}
+			}
+			selectedNoteIds.update(
+				(selected) => new Set([...selected].filter((id) => !succeeded.has(id)))
+			);
+			items = (items ?? []).filter((note) => !succeeded.has(note.id));
+			total = Math.max(0, (total ?? succeeded.size) - succeeded.size);
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} notes deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} notes could not be deleted.', { count: ids.length - succeeded.size })
+				);
+			}
+		} finally {
+			selectionBusy.set(false);
+		}
+		pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
+		getItemsPage(true);
 	};
 
 	const moveNoteHandler = async (note, folderId: string | null) => {
@@ -433,6 +515,22 @@
 
 	// Same single-key shortcuts as the folder view: / searches, F opens the filter.
 	const shortcuts = (event: KeyboardEvent) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			$selectedNoteIds.size > 0 &&
+			$active &&
+			containerElement?.offsetParent &&
+			!document.querySelector('[aria-modal="true"]') &&
+			!(
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+			)
+		) {
+			event.preventDefault();
+			noteSelection.clear();
+			return;
+		}
 		if ($settings?.keyboardShortcuts === false) return;
 		if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
 		if (!$active || !containerElement?.offsetParent) return;
@@ -652,6 +750,13 @@
 				{$i18n.t('This will delete')} <span class="  font-normal">{selectedNote.title}</span>.
 			</div>
 		</DeleteConfirmDialog>
+
+		<DeleteConfirmDialog
+			bind:show={showDeleteSelectedConfirm}
+			title={$i18n.t('Delete {{count}} notes?', { count: deleteSelectedIds.length })}
+			confirmLabel={$i18n.t('Delete')}
+			on:confirm={() => deleteSelectedNotes(deleteSelectedIds)}
+		/>
 
 		<!-- The same row as the Workspace lists and Canvas, under the Library tab row. -->
 		<div class="space-y-0">
@@ -1160,12 +1265,54 @@
 											: ''} grid grid-cols-[repeat(auto-fill,minmax(min(104px,100%),1fr))] gap-1.5 p-2"
 									>
 										{#each notesList as note (note.id)}
-											<div class="group relative min-w-0 self-start rounded-xl">
+											<div
+												class="group relative min-w-0 self-start rounded-xl {$selectedNoteIds.has(
+													note.id
+												)
+													? 'bg-base-50/60 dark:bg-base-0/4'
+													: ''} {shiftKey || $selectedNoteIds.size > 0 ? 'select-none' : ''}"
+											>
+												{#if $selectedNoteIds.size > 0}
+													<button
+														type="button"
+														role="checkbox"
+														aria-checked={$selectedNoteIds.has(note.id)}
+														disabled={$selectionBusy ||
+															!(note.user_id === $user?.id || $user?.role === 'admin')}
+														aria-label={$i18n.t('Select {{name}}', { name: note.title })}
+														class="absolute top-3 right-[calc(50%_+_20px)] z-10 flex size-3.5 shrink-0 items-center justify-center rounded border disabled:opacity-40 {$selectedNoteIds.has(
+															note.id
+														)
+															? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+															: 'border-base-300 bg-base-0 dark:border-base-600 dark:bg-base-850'}"
+														on:click|stopPropagation={(event) =>
+															noteSelection.select(note.id, event.shiftKey)}
+													>
+														{#if $selectedNoteIds.has(note.id)}<Check
+																className="size-2.5"
+																strokeWidth="2"
+															/>{/if}
+													</button>
+												{/if}
 												<a
 													href={noteUrl(note)}
+													on:mousedown={(event) => {
+														if (event.shiftKey) event.preventDefault();
+													}}
 													on:click={(event) => {
+														if (
+															!event.metaKey &&
+															!event.ctrlKey &&
+															!event.altKey &&
+															(event.shiftKey || $selectedNoteIds.size > 0)
+														) {
+															event.preventDefault();
+															noteSelection.select(note.id, event.shiftKey);
+															return;
+														}
 														if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
 															return;
+														noteSelection.setAnchor(note.id);
 														event.preventDefault();
 														open(noteUrl(note));
 													}}
@@ -1229,7 +1376,7 @@
 													</Tooltip>
 												</a>
 
-												{#if shiftKey}
+												{#if shiftKey && $selectedNoteIds.size === 0}
 													<Tooltip content={$i18n.t('Delete')}>
 														<button
 															class="absolute top-2.5 left-[calc(50%_+_12px)] flex size-6 items-center justify-center rounded-md bg-base-0/90 text-base-500 shadow-xs backdrop-blur-sm transition hover:text-base-800 dark:bg-base-800/90 dark:text-base-400 dark:hover:text-base-100"
@@ -1304,6 +1451,44 @@
 									</div>
 								{/if}
 							{/each}
+
+							{#if $selectedNoteIds.size > 0}
+								<div
+									class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+									aria-busy={$selectionBusy}
+								>
+									<span role="status"
+										>{$i18n.t('{{count}} selected', { count: $selectedNoteIds.size })}</span
+									>
+									<div class="flex items-center gap-0.5">
+										<Tooltip content={$i18n.t('Delete')}>
+											<button
+												type="button"
+												aria-label={$i18n.t('Delete')}
+												disabled={$selectionBusy}
+												class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+												on:click={() => {
+													deleteSelectedIds = [...$selectedNoteIds];
+													showDeleteSelectedConfirm = true;
+												}}
+											>
+												<GarbageBin className="size-3.5" />
+											</button>
+										</Tooltip>
+										<Tooltip content={$i18n.t('Clear selection')}>
+											<button
+												type="button"
+												disabled={$selectionBusy}
+												class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+												aria-label={$i18n.t('Clear selection')}
+												on:click={noteSelection.clear}
+											>
+												<XMark className="size-3.5" strokeWidth="1.7" />
+											</button>
+										</Tooltip>
+									</div>
+								</div>
+							{/if}
 
 							{#if !allItemsLoaded}
 								<Loader

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext, tick } from 'svelte';
+	import { readable, type Readable } from 'svelte/store';
 	import { toast } from 'svelte-sonner';
 
 	import dayjs from '$lib/dayjs';
@@ -24,6 +25,7 @@
 	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
+	import Check from '$lib/components/icons/Check.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import NoteMenu from './NoteMenu.svelte';
 
@@ -43,9 +45,24 @@
 	export let onDelete: ((confirm: boolean) => void) | null = null;
 	export let onAccess: (() => void) | null = null;
 
+	const noteSelection = getContext<
+		| {
+				ids: Readable<Set<string>>;
+				busy: Readable<boolean>;
+				setAnchor: (id: string) => void;
+				select: (id: string, shift?: boolean) => void;
+		  }
+		| undefined
+	>('notes-selection');
+	const selectedNoteIds = noteSelection?.ids ?? readable(new Set<string>());
+	const selectionBusy = noteSelection?.busy ?? readable(false);
+	$: selecting = $selectedNoteIds.size > 0;
+	$: multiSelected = $selectedNoteIds.has(note.id);
+	$: canSelect = note.user_id === $user?.id || $user?.role === 'admin';
+
 	let element: HTMLLIElement;
 	let menuOpen = false;
-	$: if (shiftKey) menuOpen = false;
+	$: if (shiftKey || selecting) menuOpen = false;
 
 	$: folder = note.folder_id ? $folders.find((item) => item.id === note.folder_id) : null;
 
@@ -112,8 +129,20 @@
 		pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
 	};
 
+	const selectHandler = (event: MouseEvent) => {
+		if (!noteSelection || !onDelete || event.metaKey || event.ctrlKey || event.altKey) return false;
+		if (event.shiftKey || selecting) {
+			event.preventDefault();
+			if (canSelect) noteSelection.select(note.id, event.shiftKey);
+			return true;
+		}
+		noteSelection.setAnchor(note.id);
+		return false;
+	};
+
 	const clickHandler = (event: MouseEvent) => {
 		if ((event.target as Element).closest('a, button, input, [role="menu"]')) return;
+		if (selectHandler(event)) return;
 		if (window.getSelection()?.toString()) return;
 		onOpen(href);
 	};
@@ -123,12 +152,32 @@
 <li
 	bind:this={element}
 	data-note-item
-	class="group flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-xl px-2 py-[0.375rem] text-start transition hover:bg-base-50 focus-within:bg-base-50 dark:hover:bg-base-900 dark:focus-within:bg-base-900"
+	class="group flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-xl px-2 py-[0.375rem] text-start transition hover:bg-base-50 focus-within:bg-base-50 dark:hover:bg-base-900 dark:focus-within:bg-base-900 {multiSelected
+		? 'bg-base-50 dark:bg-base-900'
+		: ''} {shiftKey || selecting ? 'select-none' : ''}"
 	draggable={!renaming}
+	on:mousedown={(event) => {
+		if (event.shiftKey) event.preventDefault();
+	}}
 	on:dragstart={(event) => setNoteDragData(event, note, href)}
 	on:click={clickHandler}
 >
 	<div class="flex min-w-0 flex-1 items-center gap-2">
+		{#if selecting && onDelete}
+			<button
+				type="button"
+				role="checkbox"
+				aria-checked={multiSelected}
+				disabled={!canSelect || $selectionBusy}
+				aria-label={$i18n.t('Select {{name}}', { name: note.title })}
+				class="flex size-3.5 shrink-0 self-center items-center justify-center rounded border disabled:opacity-40 {multiSelected
+					? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+					: 'border-base-300 dark:border-base-600'}"
+				on:click|stopPropagation={(event) => noteSelection?.select(note.id, event.shiftKey)}
+			>
+				{#if multiSelected}<Check className="size-2.5" strokeWidth="2" />{/if}
+			</button>
+		{/if}
 		{#if renaming}
 			<input
 				data-rename-input
@@ -155,6 +204,7 @@
 					dir="auto"
 					class="focus-ring block h-[1.25rem] truncate rounded text-[0.8125rem] leading-5 text-base-800 group-hover:underline focus-visible:underline dark:text-base-200"
 					on:click={(event) => {
+						if (selectHandler(event)) return;
 						if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 						event.preventDefault();
 						onOpen(href);
@@ -210,7 +260,7 @@
 		<!-- The menu takes the date's place on hover, so nothing shifts. -->
 		<div
 			class="date-slot relative flex w-14 shrink-0 items-center justify-end"
-			class:open={(shiftKey && onDelete) || menuOpen}
+			class:open={(shiftKey && onDelete && !selecting) || menuOpen}
 		>
 			<Tooltip
 				as="span"
@@ -226,7 +276,7 @@
 			</Tooltip>
 
 			<div class="note-menu absolute inset-y-0 end-0 flex items-center">
-				{#if shiftKey && onDelete}
+				{#if shiftKey && onDelete && !selecting}
 					<Tooltip content={$i18n.t('Delete')}>
 						<button
 							class="flex {($settings?.highContrastMode ?? false)
