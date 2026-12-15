@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type i18nType from '$lib/i18n';
 	import type { AppLayoutContext, LibraryContext } from '$lib/types';
-	import { getContext, onDestroy } from 'svelte';
+	import { getContext, onDestroy, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import dayjs from '$lib/dayjs';
 	import relativeTime from 'dayjs/plugin/relativeTime';
@@ -64,6 +64,13 @@
 	let searchTimer: ReturnType<typeof setTimeout>;
 	let deleteTarget: Canvas | null = null;
 	let showDeleteConfirm = false;
+	let shiftKey = false;
+
+	let selectedCanvasIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
 
 	// The same filter menu and sortable columns as the Workspace lists; canvases have no tags.
 	let owners: { id: string; name: string }[] = [];
@@ -133,7 +140,10 @@
 		if (res) {
 			canvases = res.items;
 			total = res.total;
-			if (!hasFilters) libraryCounts.update((counts) => ({ ...counts, canvases: total }));
+			selectedCanvasIds = new Set(
+				[...selectedCanvasIds].filter((id) => res.items.some((canvas) => canvas.id === id))
+			);
+
 			owners = await getCanvasOwners(localStorage.token).catch(() => owners);
 		}
 	};
@@ -163,6 +173,105 @@
 		if (ok) await load();
 	};
 
+	const canDelete = (canvas: Canvas) => canvas.user_id === $user?.id || $user?.role === 'admin';
+
+	const selectCanvas = (id: string, shift = false) => {
+		if (selectionBusy) return;
+		const visible = groupNotes(canvases ?? [])
+			.flatMap(([, list]) => list)
+			.filter((canvas) => canDelete(canvas))
+			.map((canvas) => canvas.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedCanvasIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedCanvasIds = next;
+	};
+
+	const clearSelection = () => {
+		if (selectionBusy) return;
+		selectedCanvasIds = new Set();
+		selectionAnchor = null;
+	};
+
+	const deleteSelectedCanvases = async (ids: string[]) => {
+		if (selectionBusy || ids.length === 0) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				const res = await deleteCanvasById(localStorage.token, id).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (res) succeeded.add(id);
+			}
+			selectedCanvasIds = new Set([...selectedCanvasIds].filter((id) => !succeeded.has(id)));
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} canvases deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} canvases could not be deleted.', {
+						count: ids.length - succeeded.size
+					})
+				);
+			}
+		} finally {
+			selectionBusy = false;
+		}
+		await load();
+	};
+
+	onMount(() => {
+		let keyboardFocusedElement: Element | null = null;
+		const onFocusIn = (event: FocusEvent) => {
+			const target = event.target as Element;
+			keyboardFocusedElement = target.matches(':focus-visible:not(input, textarea)')
+				? target
+				: null;
+		};
+
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Shift' && document.activeElement !== keyboardFocusedElement) {
+				shiftKey = true;
+			}
+		};
+
+		const onKeyUp = (event: KeyboardEvent) => {
+			if (event.key === 'Shift') {
+				shiftKey = false;
+			}
+		};
+
+		const onBlur = () => {
+			shiftKey = false;
+		};
+
+		window.addEventListener('focusin', onFocusIn);
+		window.addEventListener('keydown', onKeyDown);
+		window.addEventListener('keyup', onKeyUp);
+		window.addEventListener('blur', onBlur);
+
+		return () => {
+			window.removeEventListener('focusin', onFocusIn);
+			window.removeEventListener('keydown', onKeyDown);
+			window.removeEventListener('keyup', onKeyUp);
+			window.removeEventListener('blur', onBlur);
+		};
+	});
+
 	onDestroy(() => clearTimeout(searchTimer));
 </script>
 
@@ -170,6 +279,31 @@
 	Do not alter, remove, obscure, or replace it except as LICENSE permits:
 	https://docs.openwebui.com/license. -->
 <PageTitle title={$i18n.t('Canvas') + ' / ' + $WEBUI_NAME} />
+
+<svelte:window
+	on:keydown={(event) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			selectedCanvasIds.size > 0 &&
+			document.getElementsByClassName('modal').length === 0 &&
+			!(
+				event.target instanceof Element &&
+				event.target.closest('[role="menu"], [role="listbox"], [data-dropdown]')
+			)
+		) {
+			event.preventDefault();
+			clearSelection();
+		}
+	}}
+/>
+
+<ConfirmDialog
+	bind:show={showDeleteSelectedConfirm}
+	title={$i18n.t('Delete {{count}} canvases?', { count: deleteSelectedIds.length })}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={() => deleteSelectedCanvases(deleteSelectedIds)}
+/>
 
 <ConfirmDialog
 	bind:show={showDeleteConfirm}
@@ -344,73 +478,133 @@
 							: ''} grid grid-cols-[repeat(auto-fill,minmax(min(104px,100%),1fr))] gap-1.5 p-2"
 					>
 						{#each group as canvas (canvas.id)}
-							<a
-								href={`/canvases/${canvas.id}`}
-								on:click={(event) => {
-									if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-									event.preventDefault();
-									open(`/canvases/${canvas.id}`);
-								}}
-								class="focus-ring flex min-w-0 flex-col items-center gap-1 self-start rounded-xl px-1 pt-2 pb-1.5 text-center transition-colors duration-75 hover:bg-base-50/60 dark:hover:bg-base-0/4"
-								aria-label={canvas.title}
+							<div
+								class="group relative min-w-0 self-start rounded-xl {selectedCanvasIds.has(
+									canvas.id
+								)
+									? 'bg-base-50/60 dark:bg-base-0/4'
+									: ''} {shiftKey || selectedCanvasIds.size > 0 ? 'select-none' : ''}"
 							>
-								<span
-									class="flex h-[5.75rem] w-[4.75rem] shrink-0 items-center justify-center rounded-lg border border-base-200 bg-base-0 text-base-400 shadow-xs dark:border-base-700 dark:bg-base-850 dark:text-base-500"
-									aria-hidden="true"
-								>
-									{#if canvas.data?.preview && previewBox(canvas.data.preview)}
-										<svg
-											class="size-full p-1.5"
-											viewBox={previewBox(canvas.data.preview) ?? undefined}
-											preserveAspectRatio="xMidYMid meet"
-											fill="none"
-											stroke="currentColor"
-										>
-											{#each canvas.data.preview.boxes as box}
-												<rect
-													x={box.x}
-													y={box.y}
-													width={box.width}
-													height={box.height}
-													rx={box.shape === 'ellipse' || box.shape === 'pill'
-														? Math.min(box.width, box.height) / 2
-														: Math.min(box.width, box.height) / 6}
-													vector-effect="non-scaling-stroke"
-													stroke-dasharray={box.shape === 'group' ? '2 2' : undefined}
-													style={colorValue(box.color)
-														? `stroke: ${colorValue(box.color)}; fill: ${colorValue(box.color)}26;`
-														: ''}
-												/>
-											{/each}
-											{#each canvas.data.preview.lines as line}
-												<polyline
-													points={line.points
-														.map((point: [number, number]) => point.join(','))
-														.join(' ')}
-													vector-effect="non-scaling-stroke"
-													style={colorValue(line.color) ? `stroke: ${colorValue(line.color)};` : ''}
-												/>
-											{/each}
-										</svg>
-									{:else}
-										<CanvasIcon className="size-5" strokeWidth="1.2" />
-									{/if}
-								</span>
-								<Tooltip content={canvas.title} className="w-full min-w-0" placement="top">
-									<span
-										dir="auto"
-										class="block w-full min-w-0 truncate text-[0.8125rem] leading-[18px] text-base-800 dark:text-base-200"
-										>{canvas.title}</span
+								{#if selectedCanvasIds.size > 0}
+									<button
+										type="button"
+										role="checkbox"
+										aria-checked={selectedCanvasIds.has(canvas.id)}
+										disabled={selectionBusy || !canDelete(canvas)}
+										aria-label={$i18n.t('Select {{name}}', { name: canvas.title })}
+										class="absolute top-3 right-[calc(50%_+_20px)] z-10 flex size-3.5 shrink-0 items-center justify-center rounded border disabled:opacity-40 {selectedCanvasIds.has(
+											canvas.id
+										)
+											? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+											: 'border-base-300 bg-base-0 dark:border-base-600 dark:bg-base-850'}"
+										on:click|stopPropagation={(event) => selectCanvas(canvas.id, event.shiftKey)}
 									>
-								</Tooltip>
-								<span
-									class="block w-full min-w-0 truncate text-xs leading-4 text-base-500 dark:text-base-400"
+										{#if selectedCanvasIds.has(canvas.id)}<Check
+												className="size-2.5"
+												strokeWidth="2"
+											/>{/if}
+									</button>
+								{/if}
+								<a
+									href={`/canvases/${canvas.id}`}
+									on:mousedown={(event) => {
+										if (event.shiftKey) event.preventDefault();
+									}}
+									on:click={(event) => {
+										if (
+											!event.metaKey &&
+											!event.ctrlKey &&
+											!event.altKey &&
+											(event.shiftKey || selectedCanvasIds.size > 0)
+										) {
+											event.preventDefault();
+											selectCanvas(canvas.id, event.shiftKey);
+											return;
+										}
+										if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+										event.preventDefault();
+										if (!selectionBusy) selectionAnchor = canvas.id;
+										open(`/canvases/${canvas.id}`);
+									}}
+									class="focus-ring flex min-w-0 flex-col items-center gap-1 rounded-xl px-1 pt-2 pb-1.5 text-center transition-colors duration-75 hover:bg-base-50/60 dark:hover:bg-base-0/4"
+									aria-label={canvas.title}
 								>
-									{dayjs(canvas.updated_at / 1000000)
-										.locale($i18n.language)
-										.fromNow()}
-								</span>
-							</a>
+									<span
+										class="flex h-[5.75rem] w-[4.75rem] shrink-0 items-center justify-center rounded-lg border border-base-200 bg-base-0 text-base-400 shadow-xs dark:border-base-700 dark:bg-base-850 dark:text-base-500"
+										aria-hidden="true"
+									>
+										{#if canvas.data?.preview && previewBox(canvas.data.preview)}
+											<svg
+												class="size-full p-1.5"
+												viewBox={previewBox(canvas.data.preview) ?? undefined}
+												preserveAspectRatio="xMidYMid meet"
+												fill="none"
+												stroke="currentColor"
+											>
+												{#each canvas.data.preview.boxes as box}
+													<rect
+														x={box.x}
+														y={box.y}
+														width={box.width}
+														height={box.height}
+														rx={box.shape === 'ellipse' || box.shape === 'pill'
+															? Math.min(box.width, box.height) / 2
+															: Math.min(box.width, box.height) / 6}
+														vector-effect="non-scaling-stroke"
+														stroke-dasharray={box.shape === 'group' ? '2 2' : undefined}
+														style={colorValue(box.color)
+															? `stroke: ${colorValue(box.color)}; fill: ${colorValue(box.color)}26;`
+															: ''}
+													/>
+												{/each}
+												{#each canvas.data.preview.lines as line}
+													<polyline
+														points={line.points
+															.map((point: [number, number]) => point.join(','))
+															.join(' ')}
+														vector-effect="non-scaling-stroke"
+														style={colorValue(line.color)
+															? `stroke: ${colorValue(line.color)};`
+															: ''}
+													/>
+												{/each}
+											</svg>
+										{:else}
+											<CanvasIcon className="size-5" strokeWidth="1.2" />
+										{/if}
+									</span>
+									<Tooltip content={canvas.title} className="w-full min-w-0" placement="top">
+										<span
+											dir="auto"
+											class="block w-full min-w-0 truncate text-[0.8125rem] leading-[18px] text-base-800 dark:text-base-200"
+											>{canvas.title}</span
+										>
+									</Tooltip>
+									<span
+										class="block w-full min-w-0 truncate text-xs leading-4 text-base-500 dark:text-base-400"
+									>
+										{dayjs(canvas.updated_at / 1000000)
+											.locale($i18n.language)
+											.fromNow()}
+									</span>
+								</a>
+								{#if shiftKey && selectedCanvasIds.size === 0 && canDelete(canvas)}
+									<Tooltip content={$i18n.t('Delete')}>
+										<button
+											class="absolute top-2.5 left-[calc(50%_+_12px)] flex size-6 items-center justify-center rounded-md bg-base-0/90 text-base-500 shadow-xs backdrop-blur-sm transition hover:text-base-800 dark:bg-base-800/90 dark:text-base-400 dark:hover:text-base-100"
+											type="button"
+											aria-label={$i18n.t('Delete')}
+											on:click={(e) => {
+												e.preventDefault();
+												e.stopPropagation();
+												remove(canvas);
+											}}
+										>
+											<GarbageBin className="size-3.5" />
+										</button>
+									</Tooltip>
+								{/if}
+							</div>
 						{/each}
 					</div>
 				{:else}
@@ -422,28 +616,74 @@
 							<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
 							<li
 								data-canvas-item
-								class="group flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-xl px-2 py-[0.375rem] text-start transition hover:bg-base-50 focus-within:bg-base-50 dark:hover:bg-base-900 dark:focus-within:bg-base-900"
+								class="group flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-xl px-2 py-[0.375rem] text-start transition hover:bg-base-50 focus-within:bg-base-50 dark:hover:bg-base-900 dark:focus-within:bg-base-900 {selectedCanvasIds.has(
+									canvas.id
+								)
+									? 'bg-base-50 dark:bg-base-900'
+									: ''} {shiftKey || selectedCanvasIds.size > 0 ? 'select-none' : ''}"
+								on:mousedown={(e) => {
+									if (e.shiftKey) e.preventDefault();
+								}}
 								on:click={(e) => {
-									if (e.target instanceof Element && e.target.closest('a, button, [role="menu"]'))
+									if (e.target instanceof Element && e.target.closest('button, [role="menu"]'))
 										return;
+									if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+										if (e.shiftKey || selectedCanvasIds.size > 0) {
+											selectCanvas(canvas.id, e.shiftKey);
+											return;
+										}
+										if (!selectionBusy) selectionAnchor = canvas.id;
+									}
+									if (e.target instanceof Element && e.target.closest('a')) return;
 									open(`/canvases/${canvas.id}`);
 								}}
 							>
+								{#if selectedCanvasIds.size > 0}
+									<button
+										type="button"
+										role="checkbox"
+										aria-checked={selectedCanvasIds.has(canvas.id)}
+										disabled={selectionBusy || !canDelete(canvas)}
+										aria-label={$i18n.t('Select {{name}}', { name: canvas.title })}
+										class="flex size-3.5 shrink-0 items-center justify-center rounded border disabled:opacity-40 {selectedCanvasIds.has(
+											canvas.id
+										)
+											? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+											: 'border-base-300 dark:border-base-600'}"
+										on:click|stopPropagation={(event) => selectCanvas(canvas.id, event.shiftKey)}
+									>
+										{#if selectedCanvasIds.has(canvas.id)}<Check
+												className="size-2.5"
+												strokeWidth="2"
+											/>{/if}
+									</button>
+								{/if}
 								<div class="flex min-w-0 flex-1 items-center gap-2">
 									<Tooltip content={canvas.title} className="min-w-0" placement="top-start">
 										<a
 											href={`/canvases/${canvas.id}`}
 											dir="auto"
 											class="focus-ring block h-[1.25rem] truncate rounded text-[0.8125rem] leading-5 text-base-800 group-hover:underline focus-visible:underline dark:text-base-200"
-											on:click|preventDefault={() => open(`/canvases/${canvas.id}`)}
-											>{canvas.title}</a
+											on:click|preventDefault={(e) => {
+												if (
+													!e.metaKey &&
+													!e.ctrlKey &&
+													!e.altKey &&
+													(e.shiftKey || selectedCanvasIds.size > 0)
+												)
+													return;
+												open(`/canvases/${canvas.id}`);
+											}}>{canvas.title}</a
 										>
 									</Tooltip>
 								</div>
 
 								<div class="ms-2 flex shrink-0 items-center justify-end gap-3">
 									<div
-										class="hidden max-w-44 shrink-0 truncate text-end text-[0.6875rem] leading-5 text-base-500 dark:text-base-500 md:block"
+										class="hidden max-w-44 shrink-0 truncate text-end text-[0.6875rem] leading-5 text-base-500 dark:text-base-500 md:block {shiftKey ||
+										selectedCanvasIds.size > 0
+											? 'pointer-events-none'
+											: ''}"
 									>
 										<span class="flex min-w-0 max-w-44 items-center gap-1.75">
 											<ProfileImage
@@ -459,7 +699,10 @@
 									</div>
 
 									<!-- The menu takes the date's place on hover, so nothing shifts. -->
-									<div class="date-slot relative flex w-14 shrink-0 items-center justify-end">
+									<div
+										class="date-slot relative flex w-14 shrink-0 items-center justify-end"
+										class:open={shiftKey && selectedCanvasIds.size === 0 && canDelete(canvas)}
+									>
 										<Tooltip
 											as="span"
 											className="row-date flex shrink-0"
@@ -472,7 +715,24 @@
 												>{formatShortDate(canvas.updated_at / 1000000000, $i18n.language)}</time
 											>
 										</Tooltip>
-										{#if canvas.user_id === $user?.id || $user?.role === 'admin'}
+										{#if shiftKey && selectedCanvasIds.size === 0 && canDelete(canvas)}
+											<div class="row-menu absolute inset-y-0 end-0 flex items-center">
+												<Tooltip content={$i18n.t('Delete')}>
+													<button
+														class="flex size-5 shrink-0 items-center justify-center rounded-lg text-base-400 transition hover:text-base-700 dark:text-base-500 dark:hover:text-base-200"
+														type="button"
+														aria-label={$i18n.t('Delete')}
+														on:click={(e) => {
+															e.preventDefault();
+															e.stopPropagation();
+															remove(canvas);
+														}}
+													>
+														<GarbageBin className="size-3.5" />
+													</button>
+												</Tooltip>
+											</div>
+										{:else if canDelete(canvas)}
 											<div class="row-menu absolute inset-y-0 end-0 flex items-center">
 												<Dropdown align="end" closeOnSelect>
 													<button
@@ -504,6 +764,44 @@
 					</ul>
 				{/if}
 			{/each}
+
+			{#if selectedCanvasIds.size > 0}
+				<div
+					class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+					aria-busy={selectionBusy}
+				>
+					<span role="status"
+						>{$i18n.t('{{count}} selected', { count: selectedCanvasIds.size })}</span
+					>
+					<div class="flex items-center gap-0.5">
+						<Tooltip content={$i18n.t('Delete')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Delete')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => {
+									deleteSelectedIds = [...selectedCanvasIds];
+									showDeleteSelectedConfirm = true;
+								}}
+							>
+								<GarbageBin className="size-3.5" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Clear selection')}>
+							<button
+								type="button"
+								disabled={selectionBusy}
+								class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+								aria-label={$i18n.t('Clear selection')}
+								on:click={clearSelection}
+							>
+								<XMark className="size-3.5" strokeWidth="1.7" />
+							</button>
+						</Tooltip>
+					</div>
+				</div>
+			{/if}
 		</div>
 
 		{#if total > PER_PAGE}
@@ -516,8 +814,15 @@
 
 <style>
 	/* As in the note list: the menu replaces the date on hover or focus; touch shows the menu. */
+	.date-slot.open .row-menu {
+		opacity: 1;
+		pointer-events: auto;
+	}
+	.date-slot.open :global(.row-date) {
+		opacity: 0;
+	}
 	@media (hover: hover) {
-		.date-slot .row-menu {
+		.date-slot:not(.open) .row-menu {
 			opacity: 0;
 			pointer-events: none;
 		}
