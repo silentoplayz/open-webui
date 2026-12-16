@@ -30,6 +30,7 @@
 	import Loader from '$lib/components/common/Loader.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import Check from '$lib/components/icons/Check.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
@@ -64,6 +65,14 @@
 	let showDeleteConfirmDialog = false;
 	let showUnarchiveAllConfirmDialog = false;
 
+	let selectedChatIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
+	$: canUnarchive = $visibleControls['chat.archive'];
+	$: canDelete = $user?.role === 'admin' || ($user?.permissions?.chat?.delete ?? true);
+
 	const getFilter = () => ({
 		...(query ? { query } : {}),
 		...(orderBy ? { order_by: orderBy } : {}),
@@ -77,6 +86,8 @@
 		chatListLoading = false;
 		page = 1;
 		chatList = null;
+		selectedChatIds = new Set();
+		selectionAnchor = null;
 		const res = await getArchivedChatList(localStorage.token, page, getFilter(), signal);
 		if (signal.aborted) return;
 		chatList = res;
@@ -171,6 +182,87 @@
 		await refreshChatList(localStorage.token);
 	};
 
+	const selectChat = (id: string, shift = false) => {
+		if (selectionBusy || !(canUnarchive || canDelete)) return;
+		const visible = (chatList ?? []).map((chat) => chat.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedChatIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedChatIds = next;
+	};
+
+	const clearSelection = () => {
+		if (selectionBusy) return;
+		selectedChatIds = new Set();
+		selectionAnchor = null;
+	};
+
+	const applySelectedChatAction = async (action: 'unarchive' | 'delete', ids: string[]) => {
+		if (selectionBusy || ids.length === 0) return;
+		if (action === 'unarchive' ? !canUnarchive : !canDelete) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		try {
+			for (const id of ids) {
+				try {
+					const result = await (action === 'unarchive' ? archiveChatById : deleteChatById)(
+						localStorage.token,
+						id
+					);
+					if (!result) throw new Error('Chat action failed');
+					if (action === 'unarchive') {
+						updateFolderChatLists(result, result.folder_id);
+					} else {
+						updateFolderChatLists({ id }, undefined, true);
+						closeChatTabs(id);
+					}
+					succeeded.add(id);
+				} catch (error) {
+					console.error(`Failed to ${action} chat:`, error);
+				}
+			}
+			selectedChatIds = new Set([...selectedChatIds].filter((id) => !succeeded.has(id)));
+			if (succeeded.size > 0) {
+				chatList = chatList?.filter((chat) => !succeeded.has(chat.id)) ?? null;
+				if (chatCount !== null) chatCount -= succeeded.size;
+				// $i18n.t('{{count}} chats unarchived.', { count })
+				// $i18n.t('{{count}} chats deleted.', { count })
+				toast.success(
+					$i18n.t(
+						action === 'unarchive' ? '{{count}} chats unarchived.' : '{{count}} chats deleted.',
+						{ count: succeeded.size }
+					)
+				);
+				if (action === 'delete' && succeeded.has($chatId)) {
+					await goto('/', { replaceState: true, state: { settings: true } });
+					chatId.set('');
+				}
+				await refreshSidebar(localStorage.token);
+			}
+		} finally {
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('Could not update {{count}} chats. They remain selected so you can try again.', {
+						count: ids.length - succeeded.size
+					})
+				);
+			}
+			selectionBusy = false;
+		}
+	};
+
 	const unarchiveAllHandler = async () => {
 		loading = true;
 		try {
@@ -192,6 +284,30 @@
 		if (searchDebounceTimeout) clearTimeout(searchDebounceTimeout);
 	});
 </script>
+
+<svelte:window
+	on:keydown|capture={(event) => {
+		if (
+			event.key === 'Escape' &&
+			!event.isComposing &&
+			selectedChatIds.size > 0 &&
+			!showDeleteSelectedConfirm &&
+			!showDeleteConfirmDialog &&
+			!showUnarchiveAllConfirmDialog
+		) {
+			event.preventDefault();
+			event.stopPropagation();
+			clearSelection();
+		}
+	}}
+/>
+
+<ConfirmDialog
+	bind:show={showDeleteSelectedConfirm}
+	title={$i18n.t('Delete {{count}} chats?', { count: deleteSelectedIds.length })}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={() => applySelectedChatAction('delete', deleteSelectedIds)}
+/>
 
 <ConfirmDialog
 	bind:show={showDeleteConfirmDialog}
@@ -374,7 +490,49 @@
 
 					<div role="rowgroup">
 						{#each chatList as chat (chat.id)}
-							<div class="flex w-full justify-between gap-2 py-1 text-xs" role="row">
+							<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+							<div
+								class="flex w-full justify-between gap-2 rounded-lg py-1 text-xs {selectedChatIds.has(
+									chat.id
+								)
+									? 'bg-base-50 dark:bg-base-850'
+									: ''} {selectedChatIds.size > 0 ? 'cursor-pointer select-none' : ''}"
+								role="row"
+								on:mousedown={(event) => {
+									if (event.shiftKey) event.preventDefault();
+								}}
+								on:click={(event) => {
+									if (event.target instanceof Element && event.target.closest('button')) return;
+									if (event.metaKey || event.ctrlKey || event.altKey) return;
+									if (event.shiftKey || selectedChatIds.size > 0) {
+										selectChat(chat.id, event.shiftKey);
+									} else if (!selectionBusy) {
+										selectionAnchor = chat.id;
+									}
+								}}
+							>
+								{#if selectedChatIds.size > 0}
+									<div class="flex shrink-0 items-center ps-1" role="cell">
+										<button
+											type="button"
+											role="checkbox"
+											aria-checked={selectedChatIds.has(chat.id)}
+											disabled={selectionBusy}
+											aria-label={$i18n.t('Select {{name}}', { name: chat?.title })}
+											class="flex size-3.5 shrink-0 items-center justify-center rounded border disabled:opacity-40 {selectedChatIds.has(
+												chat.id
+											)
+												? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+												: 'border-base-300 dark:border-base-600'}"
+											on:click={(event) => selectChat(chat.id, event.shiftKey)}
+										>
+											{#if selectedChatIds.has(chat.id)}<Check
+													className="size-2.5"
+													strokeWidth="2"
+												/>{/if}
+										</button>
+									</div>
+								{/if}
 								<div class="me-auto min-w-0 max-w-xl flex-1 self-center" role="cell">
 									<a
 										class="block truncate text-base-800 hover:text-base-1000 dark:text-base-200 dark:hover:text-base-0"
@@ -382,6 +540,13 @@
 										title={chat?.title}
 										on:click={async (event) => {
 											event.preventDefault();
+											if (
+												!event.metaKey &&
+												!event.ctrlKey &&
+												!event.altKey &&
+												(event.shiftKey || selectedChatIds.size > 0)
+											)
+												return;
 											await goto(`/c/${chat.id}`);
 											showSettings.set(false);
 										}}
@@ -467,5 +632,56 @@
 				{/if}
 			{/if}
 		</div>
+
+		{#if selectedChatIds.size > 0}
+			<div
+				class="sticky bottom-0 z-10 flex items-center justify-between gap-1 bg-base-0 px-1 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+				aria-busy={selectionBusy}
+			>
+				<span role="status">{$i18n.t('{{count}} selected', { count: selectedChatIds.size })}</span>
+				<div class="flex items-center gap-0.5">
+					{#if canUnarchive}
+						<Tooltip content={$i18n.t('Unarchive')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Unarchive selected chats')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => applySelectedChatAction('unarchive', [...selectedChatIds])}
+							>
+								<UndoAction className="size-3.5" strokeWidth="1.5" />
+							</button>
+						</Tooltip>
+					{/if}
+					{#if canDelete}
+						<Tooltip content={$i18n.t('Delete')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Delete selected chats')}
+								disabled={selectionBusy}
+								class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+								on:click={() => {
+									deleteSelectedIds = [...selectedChatIds];
+									showDeleteSelectedConfirm = true;
+								}}
+							>
+								<Trash className="size-3.5" strokeWidth="1.5" />
+							</button>
+						</Tooltip>
+					{/if}
+					<Tooltip content={$i18n.t('Clear selection')}>
+						<button
+							type="button"
+							disabled={selectionBusy}
+							class="flex h-6 items-center justify-center rounded-md px-0 text-base-500 hover:text-base-900 dark:text-base-400 dark:hover:text-base-100 disabled:opacity-40"
+							aria-label={$i18n.t('Clear selection')}
+							on:click={clearSelection}
+						>
+							<XMark className="size-3.5" strokeWidth="1.7" />
+						</button>
+					</Tooltip>
+				</div>
+			</div>
+		{/if}
 	</div>
 </div>
