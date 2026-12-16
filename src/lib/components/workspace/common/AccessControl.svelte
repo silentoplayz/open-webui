@@ -53,6 +53,7 @@
 	// Admin-configured resources (connections, tool servers, machines) are checked against groups only.
 	export let allowTeams = true;
 	export let defaultPermission: 'read' | 'write' = 'read';
+	export let ownerUserId: string | null = null;
 
 	let groups: any[] = [];
 	const resolvingGroupIds = new Set<string>();
@@ -557,6 +558,7 @@
 	{allowGroups}
 	allowTeams={shareTeams}
 	{accessGrants}
+	{ownerUserId}
 	onAdd={handleAddAccess}
 />
 

@@ -29,6 +29,7 @@
 	export let includeUsers = true;
 	export let pagination = true;
 	export let includeSessionUser = false;
+	export let ownerUserId: string | null = null;
 	export let accessGrants: { principal_type: string; principal_id: string }[] = [];
 
 	export let groupIds: string[] = [];
@@ -61,7 +62,10 @@
 	);
 
 	$: filteredUsers = (users ?? []).filter(
-		(user) => !hasGrant('user', user.id) && (includeSessionUser || user?.id !== $_user?.id)
+		(user) =>
+			!hasGrant('user', user.id) &&
+			user.id !== ownerUserId &&
+			(includeSessionUser || user?.id !== $_user?.id)
 	);
 
 	let selectedGroup: Record<string, any> = {};

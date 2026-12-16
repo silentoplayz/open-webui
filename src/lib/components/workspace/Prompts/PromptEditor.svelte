@@ -403,6 +403,7 @@
 <AccessControlModal
 	bind:show={showAccessControlModal}
 	bind:accessGrants
+	ownerUserId={prompt?.user_id}
 	accessRoles={['read', 'write']}
 	share={$user?.permissions?.sharing?.prompts || $user?.role === 'admin'}
 	sharePublic={$user?.permissions?.sharing?.public_prompts || $user?.role === 'admin'}

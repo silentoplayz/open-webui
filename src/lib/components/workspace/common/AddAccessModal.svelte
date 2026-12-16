@@ -11,6 +11,7 @@
 	export let allowGroups = true;
 	export let allowTeams = false;
 	export let accessGrants: { principal_type: string; principal_id: string }[] = [];
+	export let ownerUserId: string | null = null;
 	export let onAdd = (payload: { userIds: string[]; groupIds: string[]; teamIds: string[] }) => {};
 
 	let userIds: string[] = [];
@@ -66,6 +67,7 @@
 							includeTeams={allowTeams}
 							includeUsers={shareUsers}
 							includeSessionUser={false}
+							{ownerUserId}
 							{accessGrants}
 						/>
 					</div>

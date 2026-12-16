@@ -963,6 +963,7 @@
 		disabled={loading}
 		bind:show={showAccessControlModal}
 		bind:accessGrants
+		ownerUserId={model?.user_id}
 		accessRoles={preset ? ['read', 'write'] : ['read']}
 		share={$user?.permissions?.sharing?.models || $user?.role === 'admin'}
 		sharePublic={$user?.permissions?.sharing?.public_models || $user?.role === 'admin'}

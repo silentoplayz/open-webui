@@ -1478,6 +1478,7 @@ ${content}
 	<AccessControlModal
 		bind:show={showAccessControlModal}
 		bind:accessGrants={note.access_grants}
+		ownerUserId={note?.user_id}
 		accessRoles={['read', 'write']}
 		share={$user?.permissions?.sharing?.notes || $user?.role === 'admin'}
 		sharePublic={$user?.permissions?.sharing?.public_notes || $user?.role === 'admin'}

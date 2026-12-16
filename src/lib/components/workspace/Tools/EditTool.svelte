@@ -95,6 +95,7 @@
 			meta={tool.meta}
 			content={tool.content}
 			accessGrants={tool.access_grants ?? []}
+			ownerUserId={tool.user_id}
 			version_id={tool.version_id}
 			onProduction={async () => {
 				tools.set(await getTools(localStorage.token));

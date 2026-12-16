@@ -84,6 +84,7 @@
 <AccessControlModal
 	bind:show
 	bind:accessGrants
+	ownerUserId={resource?.user_id}
 	disabled={saving}
 	accessRoles={resourceType === 'models' && !resource?.base_model_id ? ['read'] : ['read', 'write']}
 	share={$user?.permissions?.sharing?.[resourceType] || $user?.role === 'admin'}

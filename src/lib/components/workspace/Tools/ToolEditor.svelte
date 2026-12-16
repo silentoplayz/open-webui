@@ -113,6 +113,7 @@
 	};
 	export let content = '';
 	export let accessGrants: any[] = [];
+	export let ownerUserId: string | null = null;
 
 	let _content = '';
 
@@ -364,6 +365,7 @@ class Tools:
 <AccessControlModal
 	bind:show={showAccessControlModal}
 	bind:accessGrants
+	{ownerUserId}
 	accessRoles={['read', 'write']}
 	share={$user?.permissions?.sharing?.tools || $user?.role === 'admin'}
 	sharePublic={$user?.permissions?.sharing?.public_tools || $user?.role === 'admin'}

@@ -27,6 +27,7 @@
 	export let shareUsers = true;
 	export let allowGroups = true;
 	export let allowTeams = true;
+	export let ownerUserId: string | null = null;
 
 	export let onChange: (grants: AccessGrant[]) => void | Promise<void> = () => {};
 </script>
@@ -66,6 +67,7 @@
 				{shareUsers}
 				{allowGroups}
 				{allowTeams}
+				{ownerUserId}
 			/>
 		</div>
 	</div>
