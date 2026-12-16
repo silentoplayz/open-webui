@@ -140,6 +140,7 @@
 		if (res) {
 			canvases = res.items;
 			total = res.total;
+			if (!hasFilters) libraryCounts.update((counts) => ({ ...counts, canvases: total }));
 			selectedCanvasIds = new Set(
 				[...selectedCanvasIds].filter((id) => res.items.some((canvas) => canvas.id === id))
 			);
