@@ -2,7 +2,12 @@
 	import { getContext, onDestroy, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
-	import { folders, mobile, settings, tags } from '$lib/stores';
+	import { chatId, folders, mobile, settings, tags } from '$lib/stores';
+	import { closeChatTabs } from '$lib/stores/chatViewStates';
+	import { refreshSidebar } from '$lib/stores/chatList';
+	import { deleteChatById } from '$lib/apis/chats';
+	import { deleteNoteById } from '$lib/apis/notes';
+	import { deleteMessage } from '$lib/apis/channels';
 	import { copyToClipboard } from '$lib/utils';
 	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
 	import DropdownSub from '$lib/components/common/DropdownSub.svelte';
@@ -17,6 +22,9 @@
 		type SearchKind
 	} from '$lib/apis/search';
 	import Modal from '$lib/components/common/Modal.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import ChatBubble from '$lib/components/icons/ChatBubble.svelte';
 	import Hashtag from '$lib/components/icons/Hashtag.svelte';
@@ -60,6 +68,11 @@
 	let generation = 0;
 	let suggesting = false;
 	let suggestionIndex = -1;
+	let selectedIds = new Set<string>();
+	let selectionAnchor: string | null = null;
+	let selectionBusy = false;
+	let showDeleteSelectedConfirm = false;
+	let deleteSelectedIds: string[] = [];
 	const icons = { chat: ChatBubble, message: Hashtag, note: Document };
 	const labels = { chat: 'Chats', message: 'Messages', note: 'Notes' };
 	const locations = [
@@ -113,6 +126,8 @@
 		error = '';
 		results = [];
 		selectedIndex = 0;
+		selectedIds = new Set();
+		selectionAnchor = null;
 		hasMore = false;
 		page = 1;
 		timer = setTimeout(() => fetchResults(1), q.trim() ? 180 : 0);
@@ -216,6 +231,81 @@
 		panel = null;
 		preview = false;
 		onClose();
+	}
+
+	function selectResult(id: string, shift = false) {
+		if (selectionBusy) return;
+		const visible = results.filter((result) => result.owned).map((result) => result.id);
+		const index = visible.indexOf(id);
+		if (index < 0) return;
+		const next = new Set([...selectedIds].filter((id) => visible.includes(id)));
+		const remove = next.has(id);
+		const start = selectionAnchor === null ? -1 : visible.indexOf(selectionAnchor);
+		if (shift && !remove && start >= 0) {
+			for (const id of visible.slice(Math.min(start, index), Math.max(start, index) + 1)) {
+				next.add(id);
+			}
+		} else if (remove) {
+			next.delete(id);
+		} else {
+			next.add(id);
+		}
+		if (!shift || start < 0) selectionAnchor = id;
+		selectedIds = next;
+	}
+
+	function clearSelection() {
+		if (selectionBusy) return;
+		selectedIds = new Set();
+		selectionAnchor = null;
+	}
+
+	async function deleteResult(result: SearchResult) {
+		if (result.kind === 'chat') return deleteChatById(localStorage.token, result.id.slice(5));
+		if (result.kind === 'note') return deleteNoteById(localStorage.token, result.id.slice(5));
+		const channelId = new URL(result.url, location.origin).pathname.split('/')[2];
+		return deleteMessage(localStorage.token, channelId, result.id.slice(8));
+	}
+
+	async function deleteSelectedResults(ids: string[]) {
+		if (selectionBusy || ids.length === 0) return;
+		selectionBusy = true;
+		const succeeded = new Set<string>();
+		const deletedChatIds: string[] = [];
+		try {
+			for (const id of ids) {
+				const result = results.find((item) => item.id === id);
+				if (!result) continue;
+				const res = await deleteResult(result).catch((error) => {
+					console.error(error);
+					return null;
+				});
+				if (!res) continue;
+				succeeded.add(id);
+				if (result.kind === 'chat') deletedChatIds.push(result.id.slice(5));
+			}
+			selectedIds = new Set([...selectedIds].filter((id) => !succeeded.has(id)));
+			results = results.filter((result) => !succeeded.has(result.id));
+			selectedIndex = Math.max(0, Math.min(results.length - 1, selectedIndex));
+			if (succeeded.size > 0) {
+				toast.success($i18n.t('{{count}} items deleted.', { count: succeeded.size }));
+			}
+			if (succeeded.size < ids.length) {
+				toast.error(
+					$i18n.t('{{count}} items could not be deleted.', { count: ids.length - succeeded.size })
+				);
+			}
+		} finally {
+			selectionBusy = false;
+		}
+		if (deletedChatIds.length > 0) {
+			deletedChatIds.forEach(closeChatTabs);
+			if (deletedChatIds.includes($chatId)) {
+				await goto('/');
+				chatId.set('');
+			}
+			await refreshSidebar(localStorage.token);
+		}
 	}
 
 	async function open(result = selected) {
@@ -328,7 +418,7 @@
 	bind:show
 	size={preview ? 'xl' : 'lg'}
 	ariaLabel={$i18n.t('Search workspace')}
-	onRequestClose={close}
+	onRequestClose={() => (selectedIds.size > 0 ? clearSelection() : close())}
 	className="bg-base-0 dark:bg-base-900 rounded-2xl !border-base-100 dark:!border-base-850"
 >
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -616,17 +706,54 @@
 							tabindex="-1"
 							data-index={index}
 							class="flex min-h-8 cursor-pointer items-center gap-2 rounded-xl px-2 py-1 text-start font-normal transition-colors duration-75 {selectedIndex ===
-							index
+								index || selectedIds.has(result.id)
 								? selectionClass
-								: 'hover:bg-base-50/40 dark:hover:bg-base-800/40'}"
+								: 'hover:bg-base-50/40 dark:hover:bg-base-800/40'} {selectedIds.size > 0
+								? 'select-none'
+								: ''}"
 							on:mouseenter={() => (selectedIndex = index)}
-							on:click={() => {
+							on:mousedown={(event) => {
+								if (event.shiftKey) event.preventDefault();
+							}}
+							on:click={(event) => {
+								if (
+									!event.metaKey &&
+									!event.ctrlKey &&
+									!event.altKey &&
+									(event.shiftKey || selectedIds.size > 0)
+								) {
+									selectResult(result.id, event.shiftKey);
+									return;
+								}
+								if (!selectionBusy && result.owned) selectionAnchor = result.id;
 								selectedIndex = index;
 								if (preview) input?.focus();
 								else open(result);
 							}}
-							on:dblclick={() => open(result)}
+							on:dblclick={() => {
+								if (selectedIds.size === 0) open(result);
+							}}
 						>
+							{#if selectedIds.size > 0}
+								<button
+									type="button"
+									role="checkbox"
+									aria-checked={selectedIds.has(result.id)}
+									disabled={selectionBusy || !result.owned}
+									aria-label={$i18n.t('Select {{name}}', { name: result.title })}
+									class="flex size-3.5 shrink-0 items-center justify-center rounded border disabled:opacity-40 {selectedIds.has(
+										result.id
+									)
+										? 'border-base-900 bg-base-900 text-base-0 dark:border-base-200 dark:bg-base-200 dark:text-base-900'
+										: 'border-base-300 dark:border-base-600'}"
+									on:click|stopPropagation={(event) => selectResult(result.id, event.shiftKey)}
+								>
+									{#if selectedIds.has(result.id)}<Check
+											className="size-2.5"
+											strokeWidth="2"
+										/>{/if}
+								</button>
+							{/if}
 							<svelte:component
 								this={icons[result.kind]}
 								className="size-3.5 shrink-0 text-base-500 dark:text-base-400"
@@ -692,6 +819,41 @@
 							<Spinner className="size-3" />
 						</div>
 					</Loader>
+				{/if}
+				{#if selectedIds.size > 0}
+					<div
+						class="sticky bottom-0 z-10 mt-auto flex items-center justify-between gap-1 bg-base-0 px-2 py-1 text-[0.6875rem] text-base-500 dark:bg-base-900 dark:text-base-400"
+						aria-busy={selectionBusy}
+					>
+						<span role="status">{$i18n.t('{{count}} selected', { count: selectedIds.size })}</span>
+						<div class="flex items-center gap-0.5">
+							<Tooltip content={$i18n.t('Delete')}>
+								<button
+									type="button"
+									aria-label={$i18n.t('Delete')}
+									disabled={selectionBusy}
+									class="flex size-6 items-center justify-center rounded-md hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100 disabled:opacity-40"
+									on:click={() => {
+										deleteSelectedIds = [...selectedIds];
+										showDeleteSelectedConfirm = true;
+									}}
+								>
+									<GarbageBin className="size-3.5" />
+								</button>
+							</Tooltip>
+							<Tooltip content={$i18n.t('Clear selection')}>
+								<button
+									type="button"
+									disabled={selectionBusy}
+									class="flex h-6 items-center justify-center rounded-md hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40 text-base-500 dark:text-base-400 px-0"
+									aria-label={$i18n.t('Clear selection')}
+									on:click={clearSelection}
+								>
+									<XMark className="size-3.5" strokeWidth="1.7" />
+								</button>
+							</Tooltip>
+						</div>
+					</div>
 				{/if}
 			</div>
 			{#if preview && selected}
@@ -799,3 +961,10 @@
 		</div>
 	</div>
 </Modal>
+
+<ConfirmDialog
+	bind:show={showDeleteSelectedConfirm}
+	title={$i18n.t('Delete {{count}} items?', { count: deleteSelectedIds.length })}
+	confirmLabel={$i18n.t('Delete')}
+	on:confirm={() => deleteSelectedResults(deleteSelectedIds)}
+/>

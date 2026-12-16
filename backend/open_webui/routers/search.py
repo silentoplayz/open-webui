@@ -41,6 +41,7 @@ class SearchResult(BaseModel):
     updated_at: int
     shared: bool = False
     pinned: bool = False
+    owned: bool = False
     rank: int = Field(exclude=True, default=3)
 
 
@@ -258,7 +259,9 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
             stmt = stmt.where(or_(model.title.ilike(pattern(term), escape='\\'), content_match))
         return stmt.params(**params)
 
-    def append_result(id, result_kind, title, context, content, url, updated, shared, pinned=False, rank=3):
+    def append_result(
+        id, result_kind, title, context, content, url, updated, shared, pinned=False, rank=3, owned=False
+    ):
         results.append(
             SearchResult(
                 id=id,
@@ -271,6 +274,7 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
                 updated_at=updated,
                 shared=shared,
                 pinned=bool(pinned),
+                owned=owned,
                 rank=rank,
             )
         )
@@ -446,6 +450,7 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
                 is_shared,
                 not snapshot and item.pinned and item.user_id == user.id,
                 match.rank,
+                owned=not snapshot and item.user_id == user.id,
             )
         elif match.source == 'note':
             page = matching_page(item.data, query)
@@ -463,6 +468,7 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
                 is_shared,
                 row[1],
                 match.rank,
+                owned=item.user_id == user.id,
             )
         else:
             channel = channel_map[item.channel_id]
@@ -477,6 +483,7 @@ async def search_workspace(  # noqa: C901 — keep permission scoping and source
                 match.updated_at,
                 True,
                 rank=match.rank,
+                owned=item.user_id == user.id,
             )
 
     return SearchResponse(items=results, has_more=has_more, scopes=scopes, kinds=list(enabled))

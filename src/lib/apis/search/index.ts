@@ -12,6 +12,7 @@ export type SearchResult = {
 	updated_at: number;
 	shared: boolean;
 	pinned: boolean;
+	owned: boolean;
 };
 export type SearchScope = { id: string; name: string; kind: 'folder' | 'channel' };
 export type SearchResponse = {
