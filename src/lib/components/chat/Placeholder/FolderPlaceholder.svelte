@@ -25,6 +25,7 @@
 	import type { OpenMachinePath } from '$lib/components/chat/Messages/machinePaths';
 	import { machineIdOf } from '$lib/utils/machines';
 	import { folderSessionId } from '$lib/utils/chatId';
+	import { announce } from '$lib/utils/announce';
 	import { focusIfLost } from '$lib/utils/listFocus';
 	import {
 		changeChatView,
@@ -266,6 +267,26 @@
 		await updateUserSettings(getAccessToken(), { ui: { folderTabHidden: next } });
 	};
 
+	const saveTabOrder = async (visibleOrder: FolderSection[]) => {
+		// Hidden tabs keep their slots; visible ones fill the rest in the new order.
+		const queue = [...visibleOrder];
+		const next = tabOrder.map((id) => (visibleOrder.includes(id) ? queue.shift()! : id));
+		settings.set({ ...$settings, folderTabOrder: next });
+		await updateUserSettings(getAccessToken(), { ui: { folderTabOrder: next } });
+	};
+
+	let showTabMenu = false;
+	const moveTab = async (direction: number) => {
+		showTabMenu = false;
+		await tick();
+		const id = folderSection;
+		const order = sectionTabs.map(([tab]) => tab);
+		const next = order.filter((tab) => tab !== id);
+		next.splice(order.indexOf(id) + direction, 0, id);
+		await saveTabOrder(next);
+		announce($i18n.t('Moved {{name}}', { name: tabLabels[id] }));
+	};
+
 	const sortableTabs = (node: HTMLElement) => {
 		if ($mobile) return;
 		const sortable = new Sortable(node, {
@@ -280,12 +301,7 @@
 				const visibleOrder: FolderSection[] = sortable.toArray();
 				// Put the node back so Svelte's keyed each does the move.
 				from.insertBefore(item, from.children[oldIndex + (oldIndex < newIndex ? 0 : 1)] ?? null);
-
-				// Hidden tabs keep their slots; visible ones fill the rest in the new order.
-				const queue = [...visibleOrder];
-				const next = tabOrder.map((id) => (visibleOrder.includes(id) ? queue.shift()! : id));
-				settings.set({ ...$settings, folderTabOrder: next });
-				await updateUserSettings(getAccessToken(), { ui: { folderTabOrder: next } });
+				await saveTabOrder(visibleOrder);
 			}
 		});
 		return { destroy: () => sortable.destroy() };
@@ -1463,7 +1479,7 @@
 			{/each}
 		</div>
 
-		<Dropdown>
+		<Dropdown bind:show={showTabMenu}>
 			<button
 				type="button"
 				class="flex size-5 shrink-0 items-center justify-center text-base-300 transition hover:text-base-700 aria-expanded:text-base-700 dark:text-base-600 dark:hover:text-base-0 dark:aria-expanded:text-base-0"
@@ -1484,6 +1500,20 @@
 					>
 						<span class="flex-1 text-start">{tabLabels[id]}</span>
 						{#if shown}<Check className="size-3! shrink-0" />{/if}
+					</button>
+				{/each}
+				<hr class="border-base-50/30 dark:border-base-800/30" />
+				{@const forward = document.documentElement.dir === 'rtl' ? -1 : 1}
+				{#each [[$i18n.t('Move left'), -forward], [$i18n.t('Move right'), forward]] as const as [label, direction]}
+					<button
+						type="button"
+						class="disabled:opacity-40"
+						disabled={sectionTabs.at(direction < 0 ? 0 : -1)?.[0] === folderSection}
+						on:click={() => moveTab(direction)}
+					>
+						<span class="flex-1 text-start">{label}</span>
+						<span class="truncate text-base-500 dark:text-base-400">{tabLabels[folderSection]}</span
+						>
 					</button>
 				{/each}
 			</DropdownMenu>

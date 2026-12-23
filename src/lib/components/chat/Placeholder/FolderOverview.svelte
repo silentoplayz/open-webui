@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getAccessToken } from '$lib/stores/session';
-	import { getContext } from 'svelte';
+	import { getContext, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	// @ts-expect-error The installed SortableJS package has no type declarations.
 	import Sortable from 'sortablejs';
@@ -21,6 +21,7 @@
 		type MachineFileSearchResult,
 		type MachineTarget
 	} from '$lib/apis/machines';
+	import { announce } from '$lib/utils/announce';
 	import { taskStatusDef } from '$lib/utils/tasks';
 	import StatusIcon from './FolderStatusIcon.svelte';
 	import type { AppLayoutContext } from '$lib/types';
@@ -32,10 +33,13 @@
 	import ArtifactIcon from '$lib/components/icons/Cube.svelte';
 	import type { FolderLibraryItem } from '$lib/apis/folders';
 
+	import Dropdown from '$lib/components/common/Dropdown.svelte';
+	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
 	import Emoji from '$lib/components/common/Emoji.svelte';
 	import Textarea from '$lib/components/common/Textarea.svelte';
 	import EmojiPicker from '$lib/components/common/EmojiPicker.svelte';
 	import ChevronRight from '$lib/components/layout/Sidebar/icons/ChevronRight.svelte';
+	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import SettingsAlt from '$lib/components/icons/SettingsAlt.svelte';
 	import Icon from '$lib/components/chat/FileNav/Icon.svelte';
 	import { fileIconName } from '$lib/components/chat/FileNav/fileIcon';
@@ -337,6 +341,26 @@
 		knowledge: $i18n.t('Knowledge')
 	} as Record<string, string>;
 
+	const saveSectionOrder = (visibleOrder: string[]) => {
+		// Empty groups keep their slots; shown ones fill the rest in the new order.
+		const queue = [...visibleOrder];
+		const next = sectionOrder.map((id) => (visibleOrder.includes(id) ? queue.shift()! : id));
+		folder = { ...folder, data: { ...folder.data, overview_order: next } };
+		onSave({ overview_order: next });
+	};
+
+	let sectionList: HTMLElement;
+	const moveSection = async (id: string, direction: number) => {
+		const next = shownSections.filter((section) => section !== id);
+		next.splice(shownSections.indexOf(id) + direction, 0, id);
+		saveSectionOrder(next);
+		await tick();
+		sectionList
+			.querySelector<HTMLElement>(`[data-section-id="${id}"] [data-section-handle] [aria-haspopup]`)
+			?.focus();
+		announce($i18n.t('Moved {{name}}', { name: sectionLabels[id] }));
+	};
+
 	const sortableSections = (node: HTMLElement, disabled: boolean) => {
 		if ($mobile) return;
 		const sortable = new Sortable(node, {
@@ -351,12 +375,7 @@
 				const visibleOrder: string[] = sortable.toArray();
 				// Put the node back so Svelte's keyed each does the move.
 				from.insertBefore(item, from.children[oldIndex + (oldIndex < newIndex ? 0 : 1)] ?? null);
-
-				// Empty groups keep their slots; shown ones fill the rest in the new order.
-				const queue = [...visibleOrder];
-				const next = sectionOrder.map((id) => (visibleOrder.includes(id) ? queue.shift()! : id));
-				folder = { ...folder, data: { ...folder.data, overview_order: next } };
-				onSave({ overview_order: next });
+				saveSectionOrder(visibleOrder);
 			}
 		});
 		return {
@@ -404,7 +423,7 @@
 <!-- The team Overview's group heading: the sidebar's Section heading, whose chevron shows on hover. -->
 {#snippet groupHeader(group: string, label: string)}
 	<!-- Editors drag a group by its heading to reorder the Overview. -->
-	<div class="flex h-6 items-center" data-section-handle>
+	<div class="group/heading flex h-6 items-center gap-1" data-section-handle>
 		<h3 class="flex h-full">
 			<button
 				type="button"
@@ -421,6 +440,27 @@
 				</span>
 			</button>
 		</h3>
+		{#if !readOnly}
+			<Dropdown closeOnSelect>
+				<button
+					type="button"
+					class="flex size-6 items-center justify-center text-base-400 opacity-0 transition group-hover/heading:opacity-100 hover:text-base-700 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100 dark:text-base-500 dark:hover:text-base-0"
+					aria-label={$i18n.t('Options for {{name}}', { name: label })}
+				>
+					<EllipsisHorizontal className="size-3.5" strokeWidth="1.5" />
+				</button>
+				<DropdownMenu slot="content" className="min-w-36">
+					{#each [[$i18n.t('Move up'), -1, shownSections[0] === group], [$i18n.t('Move down'), 1, shownSections.at(-1) === group]] as const as [text, direction, disabled]}
+						<button
+							type="button"
+							class="disabled:opacity-40"
+							{disabled}
+							on:click={() => setTimeout(() => moveSection(group, direction))}>{text}</button
+						>
+					{/each}
+				</DropdownMenu>
+			</Dropdown>
+		{/if}
 	</div>
 {/snippet}
 
@@ -501,7 +541,11 @@
 					/>
 				{/if}
 
-				<div class="mt-5 flex flex-col gap-4" use:sortableSections={readOnly}>
+				<div
+					bind:this={sectionList}
+					class="mt-5 flex flex-col gap-4"
+					use:sortableSections={readOnly}
+				>
 					{#each shownSections as id (id)}
 						<section data-section-id={id}>
 							{@render groupHeader(id, sectionLabels[id])}
